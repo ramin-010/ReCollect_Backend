@@ -104,13 +104,76 @@ export async function listLockPins(userId: string, now: Date = new Date()): Prom
 }
 
 /** The pin that is the lock line now (the newest in its window), with its end time; null when none. */
-export async function activePin(userId: string, now: Date = new Date()): Promise<{ id: string; text: string; until: string } | null> {
+export async function activePin(userId: string, now: Date = new Date()): Promise<ActivePin | null> {
     const rows = await prisma.lockPin.findMany({ where: { userId, clearedAt: null }, orderBy: { createdAt: 'desc' }, take: PINS_MAX * 2 });
     if (!rows.length) return null;
     const { today, tz } = await loadLearningContext(userId, now);
     const minute = minuteOf(now, tz);
-    for (const p of rows) if (pinShowsNow(shapeOf(p), today, minute)) return { id: p.id, text: p.text, until: pinEnds(p, today, minute, tz).toISOString() };
+    for (const p of rows) {
+        if (pinShowsNow(shapeOf(p), today, minute)) return { id: p.id, text: p.text, until: pinEnds(p, today, minute, tz).toISOString(), kind: pinKind(p), ageMs: now.getTime() - p.createdAt.getTime() };
+    }
     return null;
+}
+
+// ─── The pin or the buddy's line (11-29, the owner) ──────────────────
+// "A pin is great, but the buddy should decide which weighs more at the moment, a pin or its actual line." A pin used to
+// win its whole window: a chat that set sayings for whole days (13 hours a day, three days) kept every line of the
+// buddy's off the lock screen. Now, by code (no AI call when the phone asks):
+//   - a reminder pin (one day, a window of at most 2 hours: "take the order with you on the way back") wins its window;
+//   - a standing pin (longer, or repeating) is what the lock screen says while the buddy has nothing for it: an open
+//     question the lock check passed takes its place, and each line of the buddy's takes the first LINE_TURN_MIN
+//     minutes of its hours (a line is written for its moment), after which the pin is back;
+//   - a standing pin older than PIN_FRESH_MS has been read many times: every line then takes all of its hours.
+
+export const REMINDER_PIN_MAX_MIN = 120;
+export const LINE_TURN_MIN = 90;
+export const PIN_FRESH_MS = 48 * 3600_000;
+
+export interface ActivePin {
+    id: string;
+    text: string;
+    until: string;
+    kind: 'reminder' | 'standing';
+    /** Since it was set. */
+    ageMs: number;
+}
+
+/** A window's length in minutes (from == to: the whole day; it may cross midnight). */
+const windowMinutes = (p: { fromMin: number; toMin: number }): number => (p.fromMin === p.toMin ? 1440 : (((p.toMin === 0 ? 1440 : p.toMin) - p.fromMin + 1440) % 1440) || 1440);
+
+/** A reminder (one day, a short window) or a standing pin (pure). */
+export function pinKind(p: { fromMin: number; toMin: number; days: number[]; untilDay: Date | null; createdAt: Date }): 'reminder' | 'standing' {
+    if (p.days.length || windowMinutes(p) > REMINDER_PIN_MAX_MIN) return 'standing';
+    // One day: no last day, or a last day within a day of when it was set.
+    return !p.untilDay || p.untilDay.getTime() - p.createdAt.getTime() < 36 * 3600_000 ? 'reminder' : 'standing';
+}
+
+export interface LockChoice {
+    show: 'pin' | 'ask' | 'line' | 'none';
+    /** When the lock screen should ask again (the end of what shows, or the start of what takes its place). */
+    until: string | null;
+}
+
+/**
+ * What the lock screen says now (pure). `line`: the buddy's line the lock check passed, with its hours; `ask`: an open
+ * question the lock check passed; `nextLineAt`: when the next such line begins.
+ */
+export function lockChoice(input: { pin: ActivePin | null; line: { since: string; until: string } | null; ask: { until: string } | null; nextLineAt: string | null; now: Date }): LockChoice {
+    const { pin, line, ask, nextLineAt, now } = input;
+    const earliest = (...times: Array<string | null | undefined>): string | null => {
+        const ms = times.filter((t): t is string => !!t).map((t) => Date.parse(t)).filter((n) => Number.isFinite(n) && n > now.getTime());
+        return ms.length ? new Date(Math.min(...ms)).toISOString() : null;
+    };
+    const noPin: LockChoice = ask ? { show: 'ask', until: ask.until } : line ? { show: 'line', until: line.until } : { show: 'none', until: null };
+    if (!pin) return noPin;
+    if (pin.kind === 'reminder') return { show: 'pin', until: pin.until };
+    if (ask) return { show: 'ask', until: earliest(ask.until, pin.until) };
+    if (line) {
+        const turnEnds = pin.ageMs > PIN_FRESH_MS ? line.until : new Date(Math.min(Date.parse(line.until), Date.parse(line.since) + LINE_TURN_MIN * 60_000)).toISOString();
+        if (Date.parse(turnEnds) > now.getTime()) return { show: 'line', until: turnEnds };
+    }
+    // The pin's turn ends where the next line's begins.
+    return { show: 'pin', until: earliest(pin.until, nextLineAt) ?? pin.until };
 }
 
 /** A pin: his words in a window. With no weekdays and no last day it is for today only, so a pin never stays by mistake. */

@@ -206,7 +206,7 @@ export interface NightInput {
     /** Open threads quiet for five weeks or more, about to fade: the night may ask about one once. */
     quietThreads?: string[];
     /** B9: his last day's work log (per project: time and lines; office ones marked), when it is on. */
-    workYesterday?: { text: string; lines: string[] } | null;
+    workYesterday?: { text: string; lines: string[]; officeLines?: string[] } | null;
 }
 
 export function nightTask(input: NightInput): string {
@@ -614,7 +614,13 @@ The home line shows all day on the phone's home screen, which others see too. An
 Each question (<asks>, by its number) may show the same way, on the lock screen or in a notification there. Answer each with the same test: true when it reveals any of that.`;
 
 /** The lock check for the lines (and the note and the home screen's thought, when there are some): structured, fail closed by the caller. `rules`: his screen rules in words (stage 5b). */
-export function lockRequest(lines: readonly Line[], privateTexts: readonly string[], note: string | null = null, insight: string | null = null, asks: readonly string[] = [], rules: readonly string[] = []): CreateParams {
+/**
+ * 11-29 (the owner's account): "what they work on at their job" kept every line that named their own side project off
+ * the lock screen for days ("names a private thing"). The check is told which projects are the person's own.
+ */
+const OWN_PROJECTS = `<their_own_projects> names the person's own projects and studies (not their job): a line may name them, their deadlines and how they are going ("Upfly's due Saturday", "An hour on the extension today"); that alone reveals nothing private.`;
+
+export function lockRequest(lines: readonly Line[], privateTexts: readonly string[], note: string | null = null, insight: string | null = null, asks: readonly string[] = [], rules: readonly string[] = [], own: readonly string[] = []): CreateParams {
     // Stage 7: timed lines go by number; a day of slots keeps its slots (the loop off: the same request as before).
     const timed = lines.some((l) => l.from !== undefined);
     return {
@@ -623,14 +629,14 @@ export function lockRequest(lines: readonly Line[], privateTexts: readonly strin
         // once the note joined the check, 11-16; a cut answer fails closed).
         max_tokens: 4000,
         output_config: { effort: 'low', format: { type: 'json_schema', schema: timed ? LOCK_SCHEMA_TIMED : LOCK_SCHEMA } },
-        system: [{ type: 'text', text: timed ? `${LOCK_SYSTEM}\nThe lines come by number: answer each line by its number (i).` : LOCK_SYSTEM }],
+        system: [{ type: 'text', text: `${LOCK_SYSTEM}${own.length ? `\n${OWN_PROJECTS}` : ''}${timed ? '\nThe lines come by number: answer each line by its number (i).' : ''}` }],
         messages: [
             {
                 role: 'user',
                 content: [
                     {
                         type: 'text',
-                        text: `<private>\n${privateTexts.join('\n') || '(none)'}\n</private>\n<their_rules>\n${rules.join('\n') || '(none)'}\n</their_rules>\n<lines>\n${lines.map((l, i) => `${timed ? i : l.slot}: ${l.text}`).join('\n') || '(none)'}\n</lines>\n<note>\n${note ?? '(none)'}\n</note>\n<home>\n${insight ?? '(none)'}\n</home>\n<asks>\n${asks.map((a, i) => `${i}: ${a}`).join('\n') || '(none)'}\n</asks>`,
+                        text: `<private>\n${privateTexts.join('\n') || '(none)'}\n</private>\n<their_rules>\n${rules.join('\n') || '(none)'}\n</their_rules>\n${own.length ? `<their_own_projects>\n${own.join('\n')}\n</their_own_projects>\n` : ''}<lines>\n${lines.map((l, i) => `${timed ? i : l.slot}: ${l.text}`).join('\n') || '(none)'}\n</lines>\n<note>\n${note ?? '(none)'}\n</note>\n<home>\n${insight ?? '(none)'}\n</home>\n<asks>\n${asks.map((a, i) => `${i}: ${a}`).join('\n') || '(none)'}\n</asks>`,
                     },
                 ],
             },
@@ -670,7 +676,9 @@ export async function lockCheck(
     try {
         // Stage 5b: what he keeps off his lock screen (his words, or a "too private" thumb on a line about no thread).
         const rules = rulesInWords((await activeScreenRules(userId)).filter((r) => r.kind === 'topic')).slice(0, 30);
-        const check = await callClaude(userId, lockRequest(toCheck, privateTexts.slice(0, 60), note, insight, asks, rules), 'buddy lock check');
+        // Their own projects (folders they said are personal or study), by name: naming one is not "their job".
+        const own = (await prisma.project.findMany({ where: { userId, kind: { in: ['personal', 'study'] } }, select: { name: true }, take: 20 })).map((p) => p.name);
+        const check = await callClaude(userId, lockRequest(toCheck, privateTexts.slice(0, 60), note, insight, asks, rules, own), 'buddy lock check');
         costUsd = (await recordAiUsage(userId, 'buddy_check', check)).costUsd;
         const verdict = zLock.parse(parseJson(responseText(check)));
         const out = lines.map((l) => {
@@ -872,7 +880,8 @@ export async function runNight(userId: string, now: Date = new Date()): Promise<
     // (for the phone's notification) always; a failed or missing check keeps them off the lock
     // screen (fail closed).
     // His work log counts as private here (B9): no work line ever reaches the lock screen.
-    const privateTexts = input.memories.filter((m) => m.private).map((m) => m.text).concat(input.notes.filter((n) => n.private).map((n) => n.text), input.workYesterday?.lines ?? []);
+    // 11-29: only a work folder's lines (their own projects' lines are not private to them).
+    const privateTexts = input.memories.filter((m) => m.private).map((m) => m.text).concat(input.notes.filter((n) => n.private).map((n) => n.text), input.workYesterday?.officeLines ?? input.workYesterday?.lines ?? []);
     const checked = await lockCheck(userId, lines, privateTexts, { note, insight, asks: extra?.success ? extra.data.asks.map((a) => a.text) : [] }, dropped);
     lines = checked.lines;
     cost += checked.costUsd;

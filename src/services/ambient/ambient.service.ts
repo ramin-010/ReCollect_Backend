@@ -3,9 +3,9 @@
 // the focus line while working, one line on the day in the evening, a clean picture when the day is
 // done, lighter in busy and comeback modes. Never red, never an overdue count as the headline.
 import { getBrief, type Brief } from '../brief/brief.service';
-import { currentInsight, currentLine } from '../buddy/voice';
+import { currentInsight, currentLine, nextLockLineAt } from '../buddy/voice';
 import { openAsks } from '../buddy/asks';
-import { activePin } from '../reminders/lockPins.service';
+import { activePin, lockChoice } from '../reminders/lockPins.service';
 import { getToday } from '../learningDb/today.service';
 import type { PlanMode } from '../learning/plan';
 import { dayOf } from '../learning/time';
@@ -411,12 +411,29 @@ export async function getAmbient(userId: string, now: Date = new Date(), options
     // App 0.6.0: a question the lock check passed is the lock line while it is open (it beats a line: never both about one thread on a day).
     const lockAsk = asks.find((q) => q.lockOk);
     const askLine = lockAsk ? { dayId: buddyLine?.dayId ?? '', slot: buddyLine?.slot ?? line?.slot ?? 'evening', text: lockAsk.text, until: lockAsk.until, askId: lockAsk._id } : buddyLine;
-    // His pin wins in its window (stage 7); the phone drops it at its end time (app 0.6.0).
-    const shownLine = pin ? { dayId: '', slot: line?.slot ?? 'evening', text: pin.text, until: pin.until, pinId: pin.id } : askLine;
+    // The pin or the buddy's words (11-29, the owner: "the buddy should decide which weighs more at the moment"): a
+    // reminder pin wins its window; a standing pin gives way to an open question and to each line's turn (lockChoice).
+    // The phone drops what shows at its end time (app 0.6.0) and asks again.
+    const choice = lockChoice({
+        pin,
+        line: buddyLine && line ? { since: line.since, until: line.until } : null,
+        ask: lockAsk ? { until: lockAsk.until } : null,
+        nextLineAt: pin?.kind === 'standing' && titles ? await nextLockLineAt(userId, now) : null,
+        now,
+    });
+    const shownLine =
+        choice.show === 'pin' && pin
+            ? { dayId: '', slot: line?.slot ?? 'evening', text: pin.text, until: choice.until ?? pin.until, pinId: pin.id }
+            : choice.show === 'ask'
+              ? askLine && { ...askLine, ...(choice.until ? { until: choice.until } : {}) }
+              : choice.show === 'line' && buddyLine
+                ? // Beside a pin the line's turn has an end of its own, whatever the app's version.
+                  { ...buddyLine, ...(pin && choice.until ? { until: choice.until } : {}) }
+                : null;
     const lineRefs = line?.refs ?? [];
     // Once (the owner, 11-21): a Later whose time has come shows on the lock screen once: as Buddy's line when the line
     // shown rests on it (its row then goes), else as its row; never on the home picture or the widget.
-    const lineShown = !pin && !lockAsk && !!buddyLine;
+    const lineShown = choice.show === 'line';
     const covered = new Set(lineShown ? ahead.returned.filter((r) => lineRefs.includes(r.ref)).map((r) => r.rowId) : []);
     const backRows = new Set(ahead.returned.map((r) => r.rowId));
     const rowsShown = ahead.today.filter((r) => !covered.has(r.id)).slice(0, TODAY_ROWS);

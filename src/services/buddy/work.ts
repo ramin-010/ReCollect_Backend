@@ -1159,7 +1159,7 @@ export async function settleWork(userId: string, now: Date = new Date()): Promis
 }
 
 /** The night's view of their last day's work (per project: time and lines, one per thing; office ones marked), or null. */
-export async function workForNight(userId: string, today: DayString, now: Date = new Date()): Promise<{ text: string; lines: string[] } | null> {
+export async function workForNight(userId: string, today: DayString, now: Date = new Date()): Promise<{ text: string; lines: string[]; officeLines: string[] } | null> {
     if (!(await workLogOn(userId))) return null;
     const list = await listWork(userId, { from: addDays(today, -1), to: addDays(today, -1) }, 'app', now);
     if (!list.length) return null;
@@ -1167,5 +1167,7 @@ export async function workForNight(userId: string, today: DayString, now: Date =
     const text = list[0]!.projects
         .map((p) => `${p.project}${p.office ? ' (office)' : ''} · ${p.minutes} min\n${p.lines.map((l) => `- ${l.kind}${l.at ? ` (${l.at})` : ''}: ${l.text}${l.later ? ` (${l.later.word} ${l.later.day})` : ''}`).join('\n')}`)
         .join('\n');
-    return { text, lines };
+    // The lock check keeps a work folder's lines off the lock screen; their own projects' lines are not private.
+    const officeLines = list[0]!.projects.filter((p) => p.office).flatMap((p) => p.lines.map((l) => l.text));
+    return { text, lines, officeLines };
 }

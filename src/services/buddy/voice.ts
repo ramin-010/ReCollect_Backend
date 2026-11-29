@@ -70,7 +70,7 @@ export async function latestStep(userId: string, now: Date = new Date()) {
  * day), or null when the buddy is silent for these hours (then the lock picture is the dial of the day). An old
  * step's plain line (written by code in its place) counts as silence. `key` names it for his thumbs.
  */
-export async function currentLine(userId: string, now: Date = new Date()): Promise<(Line & { dayId: string; until: string; key: string }) | null> {
+export async function currentLine(userId: string, now: Date = new Date()): Promise<(Line & { dayId: string; until: string; key: string; since: string }) | null> {
     const { row, stale, day } = await latestStep(userId, now);
     if (!row || stale) return null;
     const { tz } = await loadLearningContext(userId, now);
@@ -79,7 +79,21 @@ export async function currentLine(userId: string, now: Date = new Date()): Promi
     // Read through unlabel too: lines saved before the voice fix (11-16) still had "From your notes:".
     if (!line || !line.text || line.fallback) return null;
     if (!(await trueNow(userId, line.about, 'lock', now, { refs: line.refs, since: refsSince(instantOf(day, tz, lineWindow(line)[0])) }))) return null;
-    return { ...line, text: unlabel(line.text), dayId: row.id, until: instantOf(day, tz, lineWindow(line)[1]).toISOString(), key: lineKey(line) };
+    return { ...line, text: unlabel(line.text), dayId: row.id, until: instantOf(day, tz, lineWindow(line)[1]).toISOString(), key: lineKey(line), since: instantOf(day, tz, lineWindow(line)[0]).toISOString() };
+}
+
+/**
+ * When the next line the lock screen may show begins (after now, on his buddy day), or null. The lock screen's
+ * choice between a standing pin and the line (lockChoice) ends the pin's turn there, so the phone asks again.
+ */
+export async function nextLockLineAt(userId: string, now: Date = new Date()): Promise<string | null> {
+    const { row, stale, day } = await latestStep(userId, now);
+    if (!row || stale) return null;
+    const { tz } = await loadLearningContext(userId, now);
+    const minute = minuteOf(day, tz, now);
+    const lines = (Array.isArray(row.lines) ? row.lines : []) as unknown as Line[];
+    const starts = lines.filter((l) => l.text && l.lockOk && !l.fallback).map((l) => lineWindow(l)[0]).filter((s) => s > minute);
+    return starts.length ? instantOf(day, tz, Math.min(...starts)).toISOString() : null;
 }
 
 /**
