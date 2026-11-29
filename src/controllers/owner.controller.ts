@@ -26,6 +26,7 @@ import { exportAccount } from '../services/users/accountExport.service';
 import { logAction, logViews, ownerAccessOf } from '../services/owner/ownerAccess.service';
 import { accountSummary } from '../services/users/accountSummary.service';
 import { isOwnerAccount } from '../services/claude/allowance';
+import { refusalsView } from '../services/owner/refusals.service';
 
 /** TRUST_PLAN T4: a row in the person's own log; a logging failure never fails the owner's action. */
 function logged(what: Promise<unknown>): Promise<void> {
@@ -55,7 +56,8 @@ export const peopleHandler = handler(async (_req, res) => {
     const view = await peopleView();
     // TRUST_PLAN T4: each person the page shows gets a row in their own log (one an hour); the owner's own never.
     await logged(logViews(view.people.filter((p) => !p.isOwner).map((p) => p.id)));
-    ok(res, view);
+    // ECOSYSTEM_AUDIT_PLAN rule 2: what the server refused its unattended clients this week (routes and counts, never who).
+    ok(res, { ...view, refusals: await refusalsView(7) });
 });
 
 const zUsd = z.number().finite().min(0).max(500);

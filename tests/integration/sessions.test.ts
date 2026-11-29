@@ -97,6 +97,71 @@ describe('a Claude Code hook logs coding sessions', () => {
         expect((await readOnly.put('/api/sessions/by-key/cc_x', { title: 'x' })).status).toBe(403);
     });
 
+    it('ECOSYSTEM_AUDIT_PLAN rule 1: what is too long is cut and named, never refused; a hook’s minutes are clamped', async () => {
+        const user = await createTestUser();
+        const hook = asAgent((await createTestToken(user, ['read', 'sessions:write'], 'Claude Code hook')).token, 'Claude Code hook');
+        // The shape that was refused 32 times over 11-27..29: a commit subject of 700 characters.
+        const long = `MCP: ${'what an AI adds it can take back '.repeat(21)}`.slice(0, 700);
+        const res = await hook.put('/api/sessions/by-key/cc_long', {
+            kindIfNew: 'build',
+            source: 'hook',
+            project: 'second_brain',
+            startedAt: new Date(Date.now() - 30 * 3600_000).toISOString(),
+            endedAt: new Date().toISOString(),
+            minutes: 1500,
+            titleIfNew: 'x'.repeat(900),
+            details: { branch: 'b'.repeat(400), commits: [long, ...Array.from({ length: 49 }, (_, i) => `Commit ${i + 2}`)] },
+        });
+        expect(res.status).toBe(200);
+        const s = res.body.data.session;
+        expect(s.minutes).toBe(1440);
+        expect(s.title).toHaveLength(200);
+        expect(s.details.branch).toHaveLength(120);
+        expect(s.details.commits).toHaveLength(10);
+        expect(s.details.commits[0]).toHaveLength(200);
+        expect(res.body.data.cut).toEqual(expect.arrayContaining(['minutes', 'titleIfNew', 'details.branch', 'details.commits (each kept to 200 characters)', 'details.commits (the first 10 kept)']));
+
+        // Nothing too long: nothing named.
+        const fine = await hook.put('/api/sessions/by-key/cc_short', { kindIfNew: 'build', source: 'hook', project: 'second_brain', minutes: 30, details: { commits: ['Fix the hook'] } });
+        expect(fine.body.data.cut).toEqual([]);
+
+        // An agent (it can be told) still hears that its minutes are out of range.
+        const chat = asAgent((await createTestToken(user)).token, 'study-chat');
+        const over = await chat.put('/api/sessions/by-key/s_over', { title: 'x', minutes: 1500 });
+        expect(over.status).toBe(400);
+        expect(over.body.message).toMatch(/minutes is a whole number from 0 to 1440/);
+    });
+
+    it('ECOSYSTEM_AUDIT_PLAN rule 2: a refusal answered to a token is kept (route, status, first issue), once in ten minutes', async () => {
+        const user = await createTestUser();
+        const chat = asAgent((await createTestToken(user)).token, 'study-chat');
+        expect((await chat.put('/api/sessions/by-key/s_bad', { score: { done: 9, total: 5 } })).status).toBe(400);
+        expect((await chat.put('/api/sessions/by-key/s_bad2', { score: { done: 9, total: 5 } })).status).toBe(400);
+        // The row is written without holding the answer: wait for it.
+        let rows: Array<{ status: number; route: string; agent: string; issue: string }> = [];
+        for (let i = 0; i < 50 && rows.length === 0; i++) {
+            rows = await prisma.clientRefusal.findMany({ where: { userId: user.id }, select: { status: true, route: true, agent: true, issue: true } });
+            if (!rows.length) await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        rows = await prisma.clientRefusal.findMany({ where: { userId: user.id }, select: { status: true, route: true, agent: true, issue: true } });
+        // Two refusals of the same kind: one row (the key in the path is not part of the route).
+        expect(rows).toEqual([{ status: 400, route: 'PUT /api/sessions/by-key/:key', agent: 'study-chat', issue: expect.stringMatching(/^score needs done and total/) }]);
+
+        // The app (a cookie) is not an unattended client: nothing kept.
+        await api(user).post('/api/sessions', { title: '' });
+        await new Promise((r) => setTimeout(r, 100));
+        expect(await prisma.clientRefusal.count({ where: { userId: user.id } })).toBe(1);
+
+        const { refusalsView } = await import('../../src/services/owner/refusals.service');
+        // Grouped by route, status and issue, with how many people (never who); other tests in this file refused too.
+        const groups = await refusalsView(7);
+        const score = groups.find((g) => g.route === 'PUT /api/sessions/by-key/:key' && /^score needs/.test(g.issue));
+        expect(score).toMatchObject({ status: 400, agents: expect.arrayContaining(['study-chat']) });
+        expect(score!.people).toBeGreaterThanOrEqual(1);
+        expect(score).not.toHaveProperty('users');
+    });
+
     it('titles: the first commit, else the first prompt; a placeholder gives way; a coding chat keeps the project’s next step', async () => {
         const user = await createTestUser();
         const hook = asAgent((await createTestToken(user, ['read', 'sessions:write'], 'Claude Code hook')).token, 'Claude Code hook');

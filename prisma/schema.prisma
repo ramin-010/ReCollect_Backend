@@ -155,6 +155,7 @@ model User {
   deviceSignIns   DeviceSignIn[]
   agentEdits      AgentEdit[]
   idempotencyKeys IdempotencyKey[]
+  clientRefusals  ClientRefusal[]
 
   // ── AI (Recall mode, the spend meter, the weekly coach; see the AI section at the end) ──
   recallSets RecallSet[]
@@ -2883,4 +2884,24 @@ enum OwnerAccessKind {
   limit_set
   access_ended
   access_restored
+}
+
+/// ECOSYSTEM_AUDIT_PLAN rule 2 (11-29): a 4xx answered to an unattended client (a token: the Claude Code hook, the MCP
+/// tools, the phone), so a refused payload is seen on the People page instead of only in a PC's log. The route as
+/// written in the router (no ids), the status, the first issue; never the body. Kept 30 days.
+model ClientRefusal {
+  id     String   @id @default(cuid())
+  userId String
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  at     DateTime @default(now())
+  status Int
+  /// e.g. `PUT /api/sessions/by-key/:key`.
+  route  String   @db.VarChar(200)
+  /// The X-Agent-Name header, or the token's name.
+  agent  String   @db.VarChar(60)
+  /// The first issue the server answered, e.g. `details.commits.0: Too big: …` (at most 200 characters).
+  issue  String   @db.VarChar(200)
+
+  @@index([at])
+  @@index([userId, at])
 }

@@ -27,28 +27,34 @@ import { CHAT_KINDS, FOLDER_TRACKING, PROJECT_KINDS, progressLens } from '../../
 import { handler, ok, param, parse, zDay, zId } from './common';
 
 const zKind = z.enum(SESSION_KINDS);
+/** The sanity bound of a free-text field at the door; the service cuts it to its real limit. */
+const SOFT = 10_000;
+
 const zWrite = z
     .object({
         kind: zKind.optional(),
         kindIfNew: zKind.optional(),
-        title: z.string().max(400).optional(),
-        titleIfNew: z.string().max(400).optional(),
-        minutes: z.number().int().min(0).max(MINUTES_MAX).nullable().optional(),
+        // ECOSYSTEM_AUDIT_PLAN rule 1: the door checks shape, the room sets size. Free text has one sanity bound here
+        // (SOFT) and the service trims it to its real limit; refusing here lost a hook's whole session over one long
+        // commit subject (11-27..29). `minutes` is checked in the service (clamped for the hook, refused for the rest).
+        title: z.string().max(SOFT).optional(),
+        titleIfNew: z.string().max(SOFT).optional(),
+        minutes: z.number().int().min(0).nullable().optional(),
         startedAt: z.iso.datetime({ offset: true }).optional(),
         endedAt: z.iso.datetime({ offset: true }).nullable().optional(),
         subjectId: zId.nullable().optional(),
         topicId: zId.nullable().optional(),
-        project: z.string().max(200).nullable().optional(),
+        project: z.string().max(SOFT).nullable().optional(),
         /** PERSONAL_OFFICE_PLAN: the PC's hint for a folder the server has never seen (the hook's rule). */
         projectKind: z.enum(PROJECT_KINDS).optional(),
         score: z.object({ done: z.number().int(), total: z.number().int() }).nullable().optional(),
         outcome: z.enum(PRACTICE_OUTCOMES).nullable().optional(),
-        problem: z.string().max(400).nullable().optional(),
-        url: z.string().max(1000).nullable().optional(),
-        nextStep: z.string().max(600).nullable().optional(),
-        details: z.object({ branch: z.string().max(300).optional(), commits: z.array(z.string().max(500)).max(50).optional() }).nullable().optional(),
-        weakSpots: z.array(z.string().trim().min(1).max(400)).max(WEAK_SPOTS_PER_WRITE).optional(),
-        cleared: z.array(z.string().trim().min(1).max(400)).max(50).optional(),
+        problem: z.string().max(SOFT).nullable().optional(),
+        url: z.string().max(SOFT).nullable().optional(),
+        nextStep: z.string().max(SOFT).nullable().optional(),
+        details: z.object({ branch: z.string().max(SOFT).optional(), commits: z.array(z.string().max(SOFT)).max(100).optional() }).nullable().optional(),
+        weakSpots: z.array(z.string().trim().min(1).max(SOFT)).max(WEAK_SPOTS_PER_WRITE).optional(),
+        cleared: z.array(z.string().trim().min(1).max(SOFT)).max(50).optional(),
         topicStatus: z.enum(['planned', 'in_progress', 'done', 'skipped']).optional(),
         source: z.enum(['agent', 'hook']).optional(),
         /** What the chat learned about the user (the buddy, BUDDY_MEMORY_PLAN §3.1 B): at most 3 notes. */
@@ -71,7 +77,7 @@ export const putSessionByKeyHandler = handler(async (req, res) => {
     ok(res, out);
 });
 
-const zCreate = zWrite.omit({ kindIfNew: true, titleIfNew: true, source: true, weakSpots: true, cleared: true, topicStatus: true, learned: true, projectKind: true, chatKind: true, kindBy: true }).extend({ title: z.string().min(1).max(400), day: zDay.optional() });
+const zCreate = zWrite.omit({ kindIfNew: true, titleIfNew: true, source: true, weakSpots: true, cleared: true, topicStatus: true, learned: true, projectKind: true, chatKind: true, kindBy: true }).extend({ title: z.string().min(1).max(SOFT), day: zDay.optional() });
 
 /** POST /api/sessions (the app: a manual entry) → the session */
 export const createSessionHandler = handler(async (req, res) => {
@@ -97,11 +103,11 @@ export const listSessionsHandler = handler(async (req, res) => {
 
 const zPatch = z
     .object({
-        title: z.string().max(400).optional(),
+        title: z.string().max(SOFT).optional(),
         minutes: z.number().int().min(0).max(MINUTES_MAX).nullable().optional(),
         kind: zKind.optional(),
         day: zDay.optional(),
-        nextStep: z.string().max(600).nullable().optional(),
+        nextStep: z.string().max(SOFT).nullable().optional(),
         /** EASY_SETUP_PLAN §7: Personal, Study or Work, from the session row. */
         chatKind: z.enum(CHAT_KINDS).optional(),
     })
@@ -136,10 +142,10 @@ export const listProjectsHandler = handler(async (req, res) => {
 
 const zProjectPatch = z
     .object({
-        name: z.string().max(200).optional(),
+        name: z.string().max(SOFT).optional(),
         goalId: zId.nullable().optional(),
         isArchived: z.boolean().optional(),
-        nextStep: z.string().max(600).nullable().optional(),
+        nextStep: z.string().max(SOFT).nullable().optional(),
         /** PERSONAL_OFFICE_PLAN: personal, study or work; its past sessions move with it. */
         kind: z.enum(PROJECT_KINDS).optional(),
         /** EASY_SETUP_PLAN: what is logged there (null: its kind's default). */

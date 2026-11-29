@@ -45,6 +45,15 @@ export const SESSION_TITLE_MAX = 200;
 export const WEAK_SPOT_MAX_CHARS = 160;
 export const WEAK_SPOTS_PER_WRITE = 10;
 export const MINUTES_MAX = 1440;
+/** What a session keeps of its free text (ECOSYSTEM_AUDIT_PLAN rule 1: the door takes more, the room cuts, the answer's
+ *  `cut` names what was cut). The MCP package mirrors these in mcp/src/limits.ts (tests/unit/limits-parity.test.ts). */
+export const PROJECT_NAME_MAX = 120;
+export const BRANCH_MAX = 120;
+export const COMMIT_MAX = 200;
+export const COMMITS_KEPT = 10;
+export const PROBLEM_MAX = 200;
+export const URL_MAX = 500;
+export const NEXT_STEP_MAX = 300;
 /** What a checkpoint may say it learned about the user at once (the buddy's notes). */
 export const LEARNED_PER_WRITE = 3;
 /**
@@ -247,7 +256,7 @@ const PROJECT_DECIDED = { ...PROJECT_FIELDS, kindSetBy: true } as const;
  * A known one keeps its kind (the app's choice wins).
  */
 async function findOrMakeProject(db: DbClient, userId: string, nameOrKey: string, kindIfNew?: ProjectKind): Promise<ProjectRef> {
-    const name = cleanText(nameOrKey, 120);
+    const name = cleanText(nameOrKey, PROJECT_NAME_MAX);
     if (!name) throw badRequest('project is empty');
     const key = projectKey(name);
     const found =
@@ -340,6 +349,8 @@ export interface SessionWriteResult {
      * to send the new one, or "" when it is done). Null otherwise.
      */
     staleStep: string | null;
+    /** ECOSYSTEM_AUDIT_PLAN rule 1: the fields this write sent longer (or more) than a session keeps, cut to fit. */
+    cut: string[];
 }
 
 function checkScore(score: SessionInput['score']): { scoreDone: number | null; scoreTotal: number | null } | undefined {
@@ -351,11 +362,31 @@ function checkScore(score: SessionInput['score']): { scoreDone: number | null; s
     return { scoreDone: score.done, scoreTotal: score.total };
 }
 
+const longer = (text: string | null | undefined, max: number): boolean => typeof text === 'string' && text.replace(/\s+/g, ' ').trim().length > max;
+
+/** The free-text fields of a write that a session keeps shorter than sent (the answer's `cut`). */
+export function cutFields(input: SessionInput): string[] {
+    const cut: string[] = [];
+    if (longer(input.title, SESSION_TITLE_MAX)) cut.push('title');
+    if (longer(input.titleIfNew, SESSION_TITLE_MAX)) cut.push('titleIfNew');
+    if (longer(input.problem, PROBLEM_MAX)) cut.push('problem');
+    if (typeof input.url === 'string' && input.url.trim().length > URL_MAX) cut.push('url');
+    if (longer(input.nextStep, NEXT_STEP_MAX)) cut.push('nextStep');
+    if (longer(input.project, PROJECT_NAME_MAX)) cut.push('project');
+    if (longer(input.details?.branch, BRANCH_MAX)) cut.push('details.branch');
+    const commits = input.details?.commits ?? [];
+    if (commits.some((c) => longer(c, COMMIT_MAX))) cut.push('details.commits (each kept to 200 characters)');
+    if (commits.filter(Boolean).length > COMMITS_KEPT) cut.push(`details.commits (the first ${COMMITS_KEPT} kept)`);
+    if ((input.weakSpots ?? []).some((w) => longer(w, WEAK_SPOT_MAX_CHARS))) cut.push('weakSpots');
+    if ((input.cleared ?? []).some((w) => longer(w, WEAK_SPOT_MAX_CHARS))) cut.push('cleared');
+    return cut;
+}
+
 function checkDetails(details: SessionInput['details']): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
     if (details === undefined) return undefined;
     if (details === null) return Prisma.DbNull;
-    const branch = typeof details.branch === 'string' ? cleanText(details.branch, 120) : undefined;
-    const commits = (details.commits ?? []).map((c) => cleanText(String(c), 200)).filter(Boolean).slice(0, 10);
+    const branch = typeof details.branch === 'string' ? cleanText(details.branch, BRANCH_MAX) : undefined;
+    const commits = (details.commits ?? []).map((c) => cleanText(String(c), COMMIT_MAX)).filter(Boolean).slice(0, COMMITS_KEPT);
     return { ...(branch ? { branch } : {}), commits };
 }
 
@@ -415,8 +446,16 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     const filing = await resolveFiling(userId, input);
     const score = checkScore(input.score);
     const details = checkDetails(input.details);
-    if (input.minutes !== undefined && input.minutes !== null && (!Number.isInteger(input.minutes) || input.minutes < 0 || input.minutes > MINUTES_MAX)) {
+    if (input.minutes !== undefined && input.minutes !== null && (!Number.isInteger(input.minutes) || input.minutes < 0)) {
         throw badRequest(`minutes is a whole number from 0 to ${MINUTES_MAX}`);
+    }
+    const cut = cutFields(input);
+    if (input.minutes !== undefined && input.minutes !== null && input.minutes > MINUTES_MAX) {
+        // ECOSYSTEM_AUDIT_PLAN rule 1: the hook cannot ask anyone, so its minutes are clamped, never refused (a refusal
+        // was retried at every start, forever, and the session was never logged: 11-17 and 11-27).
+        if (input.source !== 'hook') throw badRequest(`minutes is a whole number from 0 to ${MINUTES_MAX}`);
+        input = { ...input, minutes: MINUTES_MAX };
+        cut.push('minutes');
     }
     if (input.weakSpots && input.weakSpots.length > WEAK_SPOTS_PER_WRITE) throw badRequest(`At most ${WEAK_SPOTS_PER_WRITE} weak spots at once`);
     if (input.url && !URL_RE.test(input.url.trim())) throw badRequest('url must start with http:// or https://');
@@ -491,9 +530,9 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
         ...(endedAt !== undefined ? { endedAt } : {}),
         ...(score ?? {}),
         ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
-        ...(input.problem !== undefined ? { problem: input.problem === null ? null : cleanText(input.problem, 200) || null } : {}),
-        ...(input.url !== undefined ? { url: input.url === null ? null : input.url.trim().slice(0, 500) || null } : {}),
-        ...(input.nextStep !== undefined ? { nextStep: input.nextStep === null ? null : cleanText(input.nextStep, 300) || null } : {}),
+        ...(input.problem !== undefined ? { problem: input.problem === null ? null : cleanText(input.problem, PROBLEM_MAX) || null } : {}),
+        ...(input.url !== undefined ? { url: input.url === null ? null : input.url.trim().slice(0, URL_MAX) || null } : {}),
+        ...(input.nextStep !== undefined ? { nextStep: input.nextStep === null ? null : cleanText(input.nextStep, NEXT_STEP_MAX) || null } : {}),
         ...(keptDetails !== undefined ? { details: keptDetails } : {}),
         // A hook closing a session a chat wrote keeps the chat as its writer.
         ...(existing && source === 'hook' && existing.source !== 'hook'
@@ -525,7 +564,7 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     // The project's next step follows a session that has no topic (a coding session's checkpoint),
     // whether this write or an earlier one named the project.
     if (row.projectId && input.nextStep !== undefined && !row.topicId) {
-        await prisma.project.update({ where: { id: row.projectId }, data: { nextStep: input.nextStep === null ? null : cleanText(input.nextStep, 300) || null }, select: { id: true } });
+        await prisma.project.update({ where: { id: row.projectId }, data: { nextStep: input.nextStep === null ? null : cleanText(input.nextStep, NEXT_STEP_MAX) || null }, select: { id: true } });
     }
 
     // The topic moves along its path only when something changes (and a token's change is logged).
@@ -533,7 +572,7 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     let topicEditId: string | null = null;
     if (row.topicId) {
         const current = await prisma.topic.findUnique({ where: { id: row.topicId }, select: { status: true, nextStep: true, title: true, subjectId: true, startedAt: true, doneAt: true } });
-        const nextStep = input.nextStep === undefined ? undefined : input.nextStep === null ? null : cleanText(input.nextStep, 300) || null;
+        const nextStep = input.nextStep === undefined ? undefined : input.nextStep === null ? null : cleanText(input.nextStep, NEXT_STEP_MAX) || null;
         const statusChange = input.topicStatus !== undefined && input.topicStatus !== current?.status;
         const stepChange = nextStep !== undefined && nextStep !== current?.nextStep;
         if (current && (statusChange || stepChange)) {
@@ -593,7 +632,7 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     // §13.1: a step left by an earlier session outlives this one unless the agent replaces or clears it: say so.
     const step = topic && topic.status !== 'done' && topic.status !== 'skipped' ? topic.nextStep : null;
     const staleStep = input.nextStep === undefined && step && step !== fresh.nextStep ? step : null;
-    return { session: serializeSession(fresh), topic, weakSpots: open, topicEditId, learned, dayPart, staleStep };
+    return { session: serializeSession(fresh), topic, weakSpots: open, topicEditId, learned, dayPart, staleStep, cut };
 }
 
 /** POST /api/sessions: a manual entry (no key), by the app. */
@@ -621,7 +660,7 @@ export async function createSession(userId: string, input: SessionInput & { titl
             projectId: project?.id ?? null,
             ...(checkScore(input.score) ?? {}),
             outcome: input.outcome ?? null,
-            problem: input.problem ? cleanText(input.problem, 200) : null,
+            problem: input.problem ? cleanText(input.problem, PROBLEM_MAX) : null,
             source: 'user',
         },
         select: { id: true },
@@ -659,7 +698,7 @@ export async function updateSession(
             ...(patch.minutes !== undefined ? { minutes: patch.minutes } : {}),
             ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
             ...(patch.day !== undefined ? { day: toDbDay(patch.day as DayString) } : {}),
-            ...(patch.nextStep !== undefined ? { nextStep: patch.nextStep === null ? null : cleanText(patch.nextStep, 300) || null } : {}),
+            ...(patch.nextStep !== undefined ? { nextStep: patch.nextStep === null ? null : cleanText(patch.nextStep, NEXT_STEP_MAX) || null } : {}),
             ...(marked ? { area: marked.area, kind: marked.kind, kindSetBy: 'app' as const } : {}),
         },
         select: { id: true },
@@ -866,7 +905,7 @@ export async function updateProject(
         const goal = await prisma.goal.findFirst({ where: { id: patch.goalId, userId }, select: { id: true } });
         if (!goal) throw badRequest('No goal with that id');
     }
-    const name = patch.name !== undefined ? cleanText(patch.name, 120) : undefined;
+    const name = patch.name !== undefined ? cleanText(patch.name, PROJECT_NAME_MAX) : undefined;
     if (name !== undefined && !name) throw badRequest('name cannot be empty');
     const kindChange = patch.kind !== undefined && patch.kind !== row.kind ? patch.kind : undefined;
     await prisma.$transaction(async (tx) => {
@@ -876,7 +915,7 @@ export async function updateProject(
                 ...(name !== undefined ? { name } : {}),
                 ...(patch.goalId !== undefined ? { goalId: patch.goalId } : {}),
                 ...(patch.isArchived !== undefined ? { isArchived: patch.isArchived } : {}),
-                ...(patch.nextStep !== undefined ? { nextStep: patch.nextStep === null ? null : cleanText(patch.nextStep, 300) || null } : {}),
+                ...(patch.nextStep !== undefined ? { nextStep: patch.nextStep === null ? null : cleanText(patch.nextStep, NEXT_STEP_MAX) || null } : {}),
                 ...(kindChange ? { kind: kindChange } : {}),
                 ...(patch.tracking !== undefined ? { tracking: patch.tracking } : {}),
                 // Saying what a folder is (or what is logged there) decides it: it never asks again.
