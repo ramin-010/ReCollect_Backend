@@ -40,7 +40,7 @@ describe.skipIf(!has)('block specs: browser and server agree', () => {
     });
 
     it('diagram', () => {
-        expect(parse(frontSpec('diagram'))).toEqual({ type: diagramBlockConfig.type, content: diagramBlockConfig.content, props: {} });
+        expect(parse(frontSpec('diagram'))).toEqual({ type: diagramBlockConfig.type, content: diagramBlockConfig.content, props: serverProps(diagramBlockConfig.propSchema) });
     });
 
     // The code block is BlockNote's own config with our view (recollect/lib/blocks/code/): the server keeps

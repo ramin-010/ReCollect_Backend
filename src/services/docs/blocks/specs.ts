@@ -17,7 +17,8 @@ export const calloutBlockConfig = {
 
 export const diagramBlockConfig = {
     type: 'diagram' as const,
-    propSchema: {},
+    // Locked from its grip menu in the editor (recollect/lib/blocks/lock.ts); the server keeps it.
+    propSchema: { locked: { default: false } },
     content: 'plain' as const,
 };
 
@@ -26,6 +27,7 @@ export const canvasBlockConfig = {
     propSchema: {
         canvasId: { default: '' },
         height: { default: 440 },
+        locked: { default: false },
     },
     content: 'none' as const,
 };
