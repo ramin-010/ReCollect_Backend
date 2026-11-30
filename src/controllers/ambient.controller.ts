@@ -43,12 +43,12 @@ export const ambientAppHandler = handler(async (_req, res) => {
         const stat = fs.statSync(phoneApkPath());
         if (stat.isFile()) {
             const release = await phoneRelease('app');
-            return ok(res, { available: true, size: stat.size, builtAt: stat.mtime.toISOString(), version: release?.version ?? null, versionCode: release?.versionCode ?? null, sha256: release?.sha256 ?? null });
+            return ok(res, { available: true, size: stat.size, builtAt: release?.builtAt ?? stat.mtime.toISOString(), version: release?.version ?? null, versionCode: release?.versionCode ?? null, sha256: release?.sha256 ?? null, minSdk: release?.minSdk ?? null });
         }
     } catch {
         /* no file on this server */
     }
-    ok(res, { available: false, size: null, builtAt: null, version: null, versionCode: null, sha256: null });
+    ok(res, { available: false, size: null, builtAt: null, version: null, versionCode: null, sha256: null, minSdk: null });
 });
 
 /** `?titles=0`: the phone app's "Hide titles" (counts and plain words, no topic or focus names). */
