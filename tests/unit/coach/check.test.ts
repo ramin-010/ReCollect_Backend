@@ -13,7 +13,7 @@ const evidence = {
     docs: { created: 1, createdTitles: ['Bellman-Ford'], edited: 0, editedTitles: [] },
     goals: [{ title: 'Offer', deadline: '2027-05-16', daysLeft: 183, forecast: 'behind', pacePerWeek: 0.5, requiredPerWeek: 1.2, projectedFinish: '2027-08-01', behindDays: 77, milestones: { done: 1, total: 6, doneThisWeek: 0 }, nextMilestone: { title: 'Graphs', due: null } }],
     rhythm: { activeDays: 5, days: [] },
-    record: { minutes: { study: 90, practice: 40, build: 120, review: 0 }, sessions: 4, practice: { alone: 1, hints: 1, after_answer: 0 }, weakSpots: { open: 2, clearedInWeek: 1 }, weekTargets: { done: 2, total: 3 } },
+    record: { minutes: { study: 90, practice: 40, build: 120, review: 0 }, total: 250, sessions: 4, practice: { alone: 1, hints: 1, after_answer: 0 }, weakSpots: { open: 2, clearedInWeek: 1 }, weekTargets: { done: 2, total: 3 } },
 } as unknown as CoachEvidence;
 
 const note = (strong: string) => ({ lines: { strong, slipping: 'Dijkstra came back weak twice.', fix: 'Reviews first.', deadline: 'At 0.5 a week against 1.2 needed, 77 days late.' }, focus: ['Re-test Dijkstra', 'Read DDIA chapter 5', 'Do the missed review of Tries'] });

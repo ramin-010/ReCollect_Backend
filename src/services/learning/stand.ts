@@ -22,6 +22,7 @@
  * STUDY_FLOW_PLAN §4.5: Learning (the Personal record without build sessions) says "studied"; Building (build
  * sessions only, as Work) says "built" and where most of the time went.
  */
+import { clockMinutes, type RowTime } from './spans';
 import { addDays, diffDays, type DayString } from './time';
 import type { MinutesByKind, PaceStatus } from './pace';
 
@@ -56,9 +57,40 @@ export interface Span {
 }
 
 /** What the service loads, every instant already turned into the user's local day. */
+/**
+ * A session as the stand reads it. TIME_TRUTH_PLAN stage 5: `key`, `spans`, `startedAt`, `endedAt` say when its time
+ * happened, so chats at the same time count once; a row without `startedAt` is added, never placed (a typed entry).
+ */
+export interface StandSession {
+    day: DayString;
+    kind: StandKind;
+    minutes: number | null;
+    outcome: 'alone' | 'hints' | 'after_answer' | null;
+    area?: StandArea;
+    place?: string | null;
+    key?: string | null;
+    spans?: unknown;
+    startedAt?: Date;
+    endedAt?: Date | null;
+}
+
+const timeOf = (s: StandSession): RowTime =>
+    s.startedAt ? { key: s.key ?? null, spans: s.spans, startedAt: s.startedAt, endedAt: s.endedAt ?? null, minutes: s.minutes } : { key: null, startedAt: new Date(0), endedAt: null, minutes: s.minutes };
+/** The minutes of a set of sessions, counted once. */
+const once = (ss: readonly StandSession[]): number => clockMinutes(ss.map(timeOf));
+/** The minutes of each group, each group's own union. */
+function onceBy<K>(ss: readonly StandSession[], keyOf: (s: StandSession) => K | null): Map<K, number> {
+    const groups = new Map<K, StandSession[]>();
+    for (const x of ss) {
+        const k = keyOf(x);
+        if (k !== null) groups.set(k, [...(groups.get(k) ?? []), x]);
+    }
+    return new Map([...groups].map(([k, g]) => [k, once(g)]));
+}
+
 export interface StandRows {
     /** `area`: personal or work; `place`: where the time went (its folder, else its subject), for a day's words. */
-    sessions: ReadonlyArray<{ day: DayString; kind: StandKind; minutes: number | null; outcome: 'alone' | 'hints' | 'after_answer' | null; area?: StandArea; place?: string | null }>;
+    sessions: ReadonlyArray<StandSession>;
     revisions: ReadonlyArray<{ scheduledFor: DayString; completedDay: DayString | null; status: 'pending' | 'done' | 'missed' }>;
     topicsDone: ReadonlyArray<{ doneDay: DayString; subjectId: string }>;
     focus: ReadonlyArray<{ day: DayString; done: boolean }>;
@@ -83,6 +115,8 @@ export interface Measures {
     minutesByArea: Record<StandArea, number>;
     /** Where most of the minutes went (a folder, else a subject), when the sessions name one (the Building words). */
     topPlace: { name: string; minutes: number } | null;
+    /** TIME_TRUTH_PLAN stage 5: how many places had time, and their own times added (more than the total when they ran at once). */
+    places: { count: number; added: number };
     sessions: number;
     /** Reviews scheduled in the span: done on their day, done later, still open now; and catch-ups (due before the span, done in it). */
     reviews: { due: number; onDay: number; late: number; open: number; catchUps: number };
@@ -188,21 +222,19 @@ export function measures(rows: StandRows, span: Span, recordStart: DayString): M
     const coveredFrom = recordStart > span.from ? recordStart : span.from;
     const days = coveredFrom > span.to ? 0 : diffDays(span.to, coveredFrom) + 1;
 
+    // TIME_TRUTH_PLAN stage 5 (#13): every figure is the time its sessions cover, two chats at once counted once; a kind,
+    // an area or a place keeps its own time (they may add up to more than the total).
+    const inside = rows.sessions.filter((s) => inSpan(s.day, span));
     const minutes = zeroKinds();
+    for (const [k, m] of onceBy(inside, (s) => s.kind)) minutes[k] = m;
     const minutesByArea = zeroAreas();
-    const perDay = new Map<DayString, number>();
-    const perPlace = new Map<string, number>();
+    for (const [a, m] of onceBy(inside, (s) => s.area ?? 'personal')) minutesByArea[a] = m;
+    const perDay = onceBy(inside, (s) => s.day);
+    const perPlace = new Map([...onceBy(inside, (s) => s.place?.trim() || null)].filter(([, m]) => m > 0));
     let sessions = 0;
     const practice = { total: 0, alone: 0, hints: 0, afterAnswer: 0 };
-    for (const s of rows.sessions) {
-        if (!inSpan(s.day, span)) continue;
+    for (const s of inside) {
         sessions += 1;
-        const m = s.minutes ?? 0;
-        minutes[s.kind] += m;
-        minutesByArea[s.area ?? 'personal'] += m;
-        perDay.set(s.day, (perDay.get(s.day) ?? 0) + m);
-        const place = s.place?.trim();
-        if (place && m > 0) perPlace.set(place, (perPlace.get(place) ?? 0) + m);
         if (s.kind === 'practice' && s.outcome) {
             practice.total += 1;
             if (s.outcome === 'alone') practice.alone += 1;
@@ -263,8 +295,9 @@ export function measures(rows: StandRows, span: Span, recordStart: DayString): M
         activeDays: activeDaySet(rows, span).size,
         daysWithSitting: [...perDay.values()].filter((m) => m >= SITTING_MINUTES).length,
         minutes,
-        totalMinutes: KINDS.reduce((a, k) => a + minutes[k], 0),
+        totalMinutes: once(inside),
         minutesByArea,
+        places: { count: perPlace.size, added: [...perPlace.values()].reduce((a, m) => a + m, 0) },
         topPlace: [...perPlace.entries()].reduce<{ name: string; minutes: number } | null>((best, [name, minutes]) => (!best || minutes > best.minutes || (minutes === best.minutes && name.localeCompare(best.name) < 0) ? { name, minutes } : best), null),
         sessions,
         reviews,
@@ -389,12 +422,14 @@ export function verdictLines(p: Omit<StandPeriod, 'verdict'>, goal: GoalLine | n
             lines.push(prev && prev.totalMinutes > 0 ? `Nothing logged ${span}; ${formatMinutes(prev.totalMinutes)} ${words.before}.` : `Nothing logged ${span}.`);
         } else {
             const top = KINDS.reduce((best, k) => (c.minutes[k] > c.minutes[best] ? k : best), KINDS[0]!);
-            const most = c.minutes[top] === total ? `; all of it ${KIND_WORDS[top]}` : c.minutes[top] * 2 >= total ? `; most of it ${KIND_WORDS[top]}` : '';
+            // TIME_TRUTH_PLAN stage 5 (#15): kinds keep their own time, so "all of it" means no other kind had any.
+            const alone = KINDS.every((k) => k === top || c.minutes[k] === 0);
+            const most = alone ? `; all of it ${KIND_WORDS[top]}` : c.minutes[top] * 2 >= total ? `; most of it ${KIND_WORDS[top]}` : '';
             const vs = prev ? `, ${compareWords(total, prev.totalMinutes, 'minutes')} ${words.before}` : '';
             // The All lens says how the time split (PERSONAL_OFFICE_PLAN §5 stage 3), when both areas have some.
             const split =
                 mixed && c.minutesByArea.personal > 0 && c.minutesByArea.work > 0
-                    ? `; ${formatMinutes(c.minutesByArea.personal)} ${ctx.lens === 'learning_work' ? 'learning' : 'personal'}, ${formatMinutes(c.minutesByArea.work)} work`
+                    ? `; ${formatMinutes(c.minutesByArea.personal)} ${ctx.lens === 'learning_work' ? 'learning' : 'personal'}, ${formatMinutes(c.minutesByArea.work)} work${c.minutesByArea.personal + c.minutesByArea.work > total ? ' (some of it at the same time)' : ''}`
                     : most;
             lines.push(`${formatMinutes(total)} logged${p.partial ? ` ${span}` : ''}${vs}${split}.`);
         }
@@ -470,7 +505,16 @@ function buildVerdictLines(p: Omit<StandPeriod, 'verdict'>, ctx: { today: DayStr
     if (total === 0) lines.push(prev && prev.totalMinutes > 0 ? `No time logged ${span}; ${formatMinutes(prev.totalMinutes)} ${words.before}.` : `No time logged ${span}.`);
     else {
         const top = c.topPlace;
-        const most = top && top.minutes === total ? `; all of it on ${clipTitle(top.name)}` : top && top.minutes * 2 >= total ? `; most of it on ${clipTitle(top.name)}` : '';
+        // TIME_TRUTH_PLAN stage 5: places keep their own time; "all of it" only when there was one, and projects that ran at
+        // the same time are said so.
+        const most =
+            top && c.places.count === 1
+                ? `; all of it on ${clipTitle(top.name)}`
+                : c.places.added > total
+                  ? `; on ${c.places.count} projects, some at the same time`
+                  : top && top.minutes * 2 >= total
+                    ? `; most of it on ${clipTitle(top.name)}`
+                    : '';
         lines.push(`${formatMinutes(total)} on your own projects${p.partial ? ` ${span}` : ''}${prev ? `, ${compareWords(total, prev.totalMinutes, 'minutes')} ${words.before}` : ''}${most}.`);
     }
     return lines;
@@ -494,27 +538,24 @@ export function standDays(rows: StandRows, today: DayString): StandDay[] {
     const from = addDays(today, -(STAND_GRID_DAYS - 1));
     const out = new Map<DayString, StandDay>();
     for (let d = from; d <= today; d = addDays(d, 1)) out.set(d, { day: d, active: false, minutes: 0, byKind: zeroKinds(), byArea: zeroAreas(), reviews: 0, focus: 0, sessions: 0 });
-    const places = new Map<DayString, Map<string, { minutes: number; area: StandArea }>>();
-    for (const s of rows.sessions) {
-        const e = out.get(s.day);
-        if (!e) continue;
-        const m = s.minutes ?? 0;
-        e.sessions += 1;
-        e.minutes += m;
-        e.byKind[s.kind] += m;
-        e.byArea[s.area ?? 'personal'] += m;
+    // TIME_TRUTH_PLAN stage 5 (#14): a day's minutes, its kinds, areas and places, each counted once.
+    const ofDay = new Map<DayString, StandSession[]>();
+    for (const s of rows.sessions) if (out.has(s.day)) ofDay.set(s.day, [...(ofDay.get(s.day) ?? []), s]);
+    for (const [day, ss] of ofDay) {
+        const e = out.get(day)!;
+        e.sessions = ss.length;
         e.active = true;
-        if (m > 0) {
+        e.minutes = once(ss);
+        for (const [k, m] of onceBy(ss, (s) => s.kind)) e.byKind[k] = m;
+        for (const [a, m] of onceBy(ss, (s) => s.area ?? 'personal')) e.byArea[a] = m;
+        const timed = ss.filter((s) => (s.minutes ?? 0) > 0);
+        const areaOf = new Map<string, StandArea>();
+        for (const s of timed) {
             const name = s.place?.trim() || KIND_PLACE[s.kind];
-            const day = places.get(s.day) ?? new Map<string, { minutes: number; area: StandArea }>();
-            const had = day.get(name);
-            day.set(name, { minutes: (had?.minutes ?? 0) + m, area: had?.area ?? s.area ?? 'personal' });
-            places.set(s.day, day);
+            if (!areaOf.has(name)) areaOf.set(name, s.area ?? 'personal');
         }
-    }
-    for (const [day, byName] of places) {
-        const e = out.get(day);
-        if (e) e.places = [...byName.entries()].map(([name, v]) => ({ name, minutes: v.minutes, area: v.area })).sort((a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name)).slice(0, DAY_PLACES);
+        const places = [...onceBy(timed, (s) => s.place?.trim() || KIND_PLACE[s.kind])].map(([name, minutes]) => ({ name, minutes, area: areaOf.get(name) ?? ('personal' as StandArea) }));
+        if (places.length) e.places = places.sort((a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name)).slice(0, DAY_PLACES);
     }
     for (const r of rows.revisions) {
         const e = r.status === 'done' && r.completedDay ? out.get(r.completedDay) : undefined;

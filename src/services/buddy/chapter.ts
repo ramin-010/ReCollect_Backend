@@ -5,6 +5,7 @@
 // questions; and rebuilds "who he is" and "where he is heading" from the lasting memories alone, so
 // small rewordings never pile up. Code checks it all; a chapter with a number it was not given becomes
 // a plain one written by code.
+import { clockMinutes, clockMinutesBy } from '../learning/spans';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../db/prisma';
@@ -57,7 +58,10 @@ const zChapter = z.object({
 
 export interface MonthFacts {
     month: string;
+    /** Each kind's own time (TIME_TRUTH_PLAN stage 5: kinds may add up to more than `total` when they ran at once). */
     minutes: Record<string, number>;
+    /** The month's time, counted once (absent in chapters written before 12-04: the kinds added). */
+    total?: number;
     activeDays: number;
     sessions: number;
     topProjects: Array<{ name: string; minutes: number }>;
@@ -84,22 +88,20 @@ export async function monthFacts(userId: string, month: string, tz: string): Pro
     const to = dayRange(monthStart(nextMonth(month)), tz).gte;
     const counted = await countedSessions(userId);
     const [sessions, reviews, tasks, added, closed, notes] = await Promise.all([
-        prisma.workSession.findMany({ where: { userId, startedAt: { gte: from, lt: to }, ...counted }, select: { kind: true, minutes: true, day: true, project: { select: { name: true } } } }),
+        prisma.workSession.findMany({ where: { userId, startedAt: { gte: from, lt: to }, ...counted }, select: { kind: true, minutes: true, day: true, key: true, spans: true, startedAt: true, endedAt: true, project: { select: { name: true } } } }),
         prisma.revision.count({ where: { userId, status: 'done', completedAt: { gte: from, lt: to } } }),
         prisma.todo.count({ where: { userId, workspaceId: null, completedAt: { gte: from, lt: to } } }),
         prisma.memory.count({ where: { userId, createdAt: { gte: from, lt: to } } }),
         prisma.memory.count({ where: { userId, status: { in: ['closed', 'wrong'] }, updatedAt: { gte: from, lt: to } } }),
         prisma.observation.count({ where: { userId, createdAt: { gte: from, lt: to } } }),
     ]);
-    const minutes: Record<string, number> = {};
-    const projects = new Map<string, number>();
-    for (const s of sessions) {
-        minutes[s.kind] = (minutes[s.kind] ?? 0) + (s.minutes ?? 0);
-        if (s.project) projects.set(s.project.name, (projects.get(s.project.name) ?? 0) + (s.minutes ?? 0));
-    }
+    // TIME_TRUTH_PLAN stage 5 (#23): kinds and projects each their own time, the month counted once.
+    const minutes: Record<string, number> = Object.fromEntries([...clockMinutesBy(sessions, (s) => s.kind)].filter(([, m]) => m > 0));
+    const projects = clockMinutesBy(sessions, (s) => s.project?.name ?? null);
     return {
         month,
         minutes,
+        total: clockMinutes(sessions),
         activeDays: new Set(sessions.map((s) => s.day.toISOString().slice(0, 10))).size,
         sessions: sessions.length,
         topProjects: [...projects.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, m]) => ({ name, minutes: m })),
@@ -113,7 +115,7 @@ export async function monthFacts(userId: string, month: string, tz: string): Pro
 
 /** A plain chapter by code, when the model's fails a check. */
 export function plainChapter(f: MonthFacts): string {
-    const total = Object.values(f.minutes).reduce((a, m) => a + m, 0);
+    const total = f.total ?? Object.values(f.minutes).reduce((a, m) => a + m, 0);
     const hours = Math.round(total / 60);
     return `In ${f.month}: ${hours} hours logged over ${f.activeDays} active days, ${f.reviewsDone} reviews and ${f.tasksDone} tasks done${f.topProjects[0] ? `, most of it on ${f.topProjects[0].name}` : ''}.`;
 }
@@ -211,6 +213,8 @@ export interface YearFacts {
     year: string;
     months: number;
     minutes: Record<string, number>;
+    /** The year's time: its months' totals added (months do not overlap). */
+    total: number;
     activeDays: number;
     sessions: number;
     reviewsDone: number;
@@ -222,11 +226,12 @@ export function yearFacts(year: string, months: readonly MonthFacts[]): YearFact
     const minutes: Record<string, number> = {};
     for (const m of months) for (const [k, v] of Object.entries(m.minutes)) minutes[k] = (minutes[k] ?? 0) + v;
     const sum = (k: 'activeDays' | 'sessions' | 'reviewsDone' | 'tasksDone') => months.reduce((a, m) => a + (Number(m[k]) || 0), 0);
-    return { year, months: months.length, minutes, activeDays: sum('activeDays'), sessions: sum('sessions'), reviewsDone: sum('reviewsDone'), tasksDone: sum('tasksDone') };
+    const total = months.reduce((a, m) => a + (m.total ?? Object.values(m.minutes).reduce((b, v) => b + v, 0)), 0);
+    return { year, months: months.length, minutes, total, activeDays: sum('activeDays'), sessions: sum('sessions'), reviewsDone: sum('reviewsDone'), tasksDone: sum('tasksDone') };
 }
 
 export function plainYear(f: YearFacts): string {
-    const hours = Math.round(Object.values(f.minutes).reduce((a, m) => a + m, 0) / 60);
+    const hours = Math.round(f.total / 60);
     return `In ${f.year}: ${hours} hours logged over ${f.activeDays} active days in ${f.months} ${f.months === 1 ? 'month' : 'months'}, ${f.reviewsDone} reviews and ${f.tasksDone} tasks done.`;
 }
 

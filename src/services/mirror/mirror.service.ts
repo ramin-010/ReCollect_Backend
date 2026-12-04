@@ -3,6 +3,7 @@
 // "Where you stand" page read these numbers; models only put them into words.
 //
 //   GET /api/mirror   read
+import { clockMinutes } from '../learning/spans';
 import type { SessionKind } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { addDays, type DayString } from '../learning';
@@ -32,7 +33,7 @@ export interface MirrorJson {
         forecast: { status: string; behindDays: number | null };
         paths: MirrorPath[];
         /** Minutes per week per kind in the goal's subjects (and their projects' build time is not split out). */
-        hoursPerWeek: Array<{ weekStart: DayString; minutes: MinutesByKind }>;
+        hoursPerWeek: Array<{ weekStart: DayString; minutes: MinutesByKind; total: number }>;
     }>;
     subjects: Array<{
         _id: string;
@@ -61,7 +62,7 @@ export async function getMirror(userId: string, now: Date = new Date()): Promise
         prisma.topic.findMany({ where: { userId, isArchived: false }, select: { id: true, subjectId: true, status: true, doneAt: true } }),
         prisma.workSession.findMany({
             where: { userId, day: { gte: toDbDay(addDays(today, -PRACTICE_DAYS)) }, ...counted },
-            select: { day: true, kind: true, minutes: true, subjectId: true, topicId: true, scoreDone: true, scoreTotal: true, outcome: true },
+            select: { day: true, kind: true, minutes: true, subjectId: true, topicId: true, scoreDone: true, scoreTotal: true, outcome: true, key: true, spans: true, startedAt: true, endedAt: true },
             orderBy: [{ day: 'asc' }, { startedAt: 'asc' }],
         }),
         prisma.weakSpot.groupBy({ by: ['subjectId', 'topicId'], where: { userId, status: 'open' }, _count: true }),
@@ -71,7 +72,7 @@ export async function getMirror(userId: string, now: Date = new Date()): Promise
     const subjectOfTopic = new Map(topics.map((t) => [t.id, t.subjectId]));
     const sessionSubject = (s: { subjectId: string | null; topicId: string | null }) => s.subjectId ?? (s.topicId ? subjectOfTopic.get(s.topicId) ?? null : null);
     const day = (d: Date) => fromDbDay(d);
-    const recentSessions = sessions.filter((s) => day(s.day) >= since).map((s) => ({ day: day(s.day), kind: s.kind as SessionKind, minutes: s.minutes, subjectId: sessionSubject(s) }));
+    const recentSessions = sessions.filter((s) => day(s.day) >= since).map((s) => ({ day: day(s.day), kind: s.kind as SessionKind, minutes: s.minutes, subjectId: sessionSubject(s), key: s.key, spans: s.spans, startedAt: s.startedAt, endedAt: s.endedAt }));
 
     const goalsJson = goals.map((g) => {
         const forecast = forecastOf(g, ctx);
@@ -91,7 +92,8 @@ export async function getMirror(userId: string, now: Date = new Date()): Promise
     const subjectsJson = subjects.map((s) => {
         const mine = sessions.filter((x) => sessionSubject(x) === s.id);
         const finished = topics.filter((t) => t.subjectId === s.id && t.status === 'done');
-        const perTopic = finished.map((t) => ({ topicId: t.id, minutes: mine.filter((x) => x.topicId === t.id).reduce((a, x) => a + (x.minutes ?? 0), 0) }));
+        // TIME_TRUTH_PLAN stage 5 (#10): a topic's time counted once (two chats on it at once).
+        const perTopic = finished.map((t) => ({ topicId: t.id, minutes: clockMinutes(mine.filter((x) => x.topicId === t.id)) }));
         return {
             _id: s.id,
             name: s.name,

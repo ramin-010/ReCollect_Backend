@@ -104,7 +104,7 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
             select: { title: true, deadline: true, createdAt: true, milestones: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
         }),
         // The record (LOOP_COMPLETE_SPEC 1.7): sessions, weak spots, the week's targets.
-        prisma.workSession.findMany({ where: { userId, day: weekDays, ...counted }, select: { day: true, kind: true, minutes: true, outcome: true } }),
+        prisma.workSession.findMany({ where: { userId, day: weekDays, ...counted }, select: { day: true, kind: true, minutes: true, outcome: true, key: true, spans: true, startedAt: true, endedAt: true } }),
         prisma.weakSpot.count({ where: { userId, status: 'open' } }),
         prisma.weakSpot.count({ where: { userId, status: 'cleared', clearedAt: instants } }),
         weekSummary(userId, weekStartOf(w.weekEnd), ctx.tz),
@@ -138,7 +138,7 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
             milestones: g.milestones.map((m) => ({ title: m.title, done: m.done, doneAt: m.doneAt, dueDay: fromDbDayOrNull(m.dueDay) })),
         })),
         record: {
-            sessions: sessions.map((x) => ({ day: fromDbDay(x.day), kind: x.kind, minutes: x.minutes, outcome: x.outcome })),
+            sessions: sessions.map((x) => ({ day: fromDbDay(x.day), kind: x.kind, minutes: x.minutes, outcome: x.outcome, key: x.key, spans: x.spans, startedAt: x.startedAt, endedAt: x.endedAt })),
             weakSpotsOpen,
             weakSpotsCleared,
             weekTargets: week.targets.total ? week.targets : null,

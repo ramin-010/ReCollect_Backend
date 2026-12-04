@@ -19,6 +19,7 @@
 //
 // The summariser (Sonnet 5.5) writes the lines of Claude Code's personal folders from their captured words; every other
 // writer is the chat's own model. No model call on our side for a web line: it works at zero AI credits.
+import { clockMinutes } from '../learning/spans';
 import { randomBytes } from 'node:crypto';
 import { Prisma, type BuddyChunk, type WorkLine, type WorkLineKind, type WorkLineSource } from '@prisma/client';
 import { z } from 'zod';
@@ -856,8 +857,10 @@ export interface WorkProjectJson {
     project: string;
     /** From a folder that never gets their brief. */
     office: boolean;
-    /** The time Claude Code logged in that project that day (its sessions). */
+    /** The time Claude Code logged in that project that day (its sessions), two of its chats at once counted once. */
     minutes: number;
+    /** TIME_TRUTH_PLAN stage 5: part of that time ran at the same time as another project's (each keeps its own). */
+    parallel?: boolean;
     sessions: number;
     /** Commit subjects from those sessions (10 at most). */
     commits: string[];
@@ -981,11 +984,13 @@ export async function listWork(userId: string, query: WorkQuery = {}, door: Work
     // The time and commits of those days' sessions, by project.
     const sessions = await prisma.workSession.findMany({
         where: { userId, day: { in: days.map(toDbDay) }, project: project ? { key: project } : { isNot: null } },
-        select: { day: true, minutes: true, details: true, project: { select: { key: true } } },
+        select: { day: true, minutes: true, details: true, key: true, spans: true, startedAt: true, endedAt: true, project: { select: { key: true } } },
     });
     return days.map((day) => {
         const here = shown.filter((s) => s.line.day === day).sort((a, b) => byHappened(a.line, b.line));
         const projects = [...new Set(here.map((s) => s.line.project))].sort();
+        const ofDay = sessions.filter((x) => fromDbDay(x.day) === day);
+        const dayMinutes = clockMinutes(ofDay);
         return {
             day,
             projects: projects.map((p) => {
@@ -998,7 +1003,9 @@ export async function listWork(userId: string, query: WorkQuery = {}, door: Work
                 return {
                     project: p,
                     office: lines.some((l) => l.line.office),
-                    minutes: s.reduce((a, x) => a + (x.minutes ?? 0), 0),
+                    // TIME_TRUTH_PLAN stage 5 (#24): two chats in one folder at once are counted once.
+                    minutes: clockMinutes(s),
+                    ...(s.length && clockMinutes(s) + clockMinutes(ofDay.filter((x) => x.project?.key !== p)) > dayMinutes ? { parallel: true } : {}),
                     sessions: s.length,
                     commits: [...new Set(commits)].slice(0, 10),
                     lines: lines.map((l) => lineJson(l.line, pic, view === 'decided' ? (l.was ?? null) : undefined, likely)),
@@ -1048,7 +1055,7 @@ export async function workForWebBrief(userId: string, now: Date = new Date()): P
 
 /** The brief's part: a work folder's own project, its last three days with lines; else yesterday across projects (five lines). */
 export interface WorkBrief {
-    days: Array<{ day: DayString; projects: Array<{ project: string; minutes: number; lines: string[] }> }>;
+    days: Array<{ day: DayString; projects: Array<{ project: string; minutes: number; inParallel?: boolean; lines: string[] }> }>;
 }
 
 export async function workForBrief(userId: string, options: { project?: string | undefined; work?: boolean | undefined }, now: Date = new Date()): Promise<WorkBrief | null> {
@@ -1061,7 +1068,7 @@ export async function workForBrief(userId: string, options: { project?: string |
         if (!recent.length) return null;
         const days = recent.map((r) => fromDbDay(r.day));
         const list = await listWork(userId, { project, from: days[days.length - 1], to: days[0] }, { folder: project }, now);
-        return { days: list.map((d) => ({ day: d.day, projects: d.projects.map((p) => ({ project: p.project, minutes: p.minutes, lines: p.lines.map(workLineText) })) })) };
+        return { days: list.map((d) => ({ day: d.day, projects: d.projects.map((p) => ({ project: p.project, minutes: p.minutes, ...(p.parallel ? { inParallel: true } : {}), lines: p.lines.map(workLineText) })) })) };
     }
     const yesterday = addDays(ctx.today, -1);
     const list = await listWork(userId, { from: yesterday, to: yesterday }, 'connected', now);
@@ -1071,7 +1078,7 @@ export async function workForBrief(userId: string, options: { project?: string |
         .map((p) => {
             const lines = p.lines.slice(0, left).map(workLineText);
             left -= lines.length;
-            return { project: p.project, minutes: p.minutes, lines };
+            return { project: p.project, minutes: p.minutes, ...(p.parallel ? { inParallel: true } : {}), lines };
         })
         .filter((p) => p.lines.length);
     return { days: [{ day: yesterday, projects }] };
@@ -1165,7 +1172,7 @@ export async function workForNight(userId: string, today: DayString, now: Date =
     if (!list.length) return null;
     const lines = list[0]!.projects.flatMap((p) => p.lines.map((l) => l.text));
     const text = list[0]!.projects
-        .map((p) => `${p.project}${p.office ? ' (office)' : ''} · ${p.minutes} min\n${p.lines.map((l) => `- ${l.kind}${l.at ? ` (${l.at})` : ''}: ${l.text}${l.later ? ` (${l.later.word} ${l.later.day})` : ''}`).join('\n')}`)
+        .map((p) => `${p.project}${p.office ? ' (office)' : ''} · ${p.minutes} min${p.parallel ? ' (in parallel)' : ''}\n${p.lines.map((l) => `- ${l.kind}${l.at ? ` (${l.at})` : ''}: ${l.text}${l.later ? ` (${l.later.word} ${l.later.day})` : ''}`).join('\n')}`)
         .join('\n');
     // The lock check keeps a work folder's lines off the lock screen; their own projects' lines are not private.
     const officeLines = list[0]!.projects.filter((p) => p.office).flatMap((p) => p.lines.map((l) => l.text));

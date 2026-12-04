@@ -112,7 +112,8 @@ export const listSessionsHandler = handler(async (req, res) => {
     const q = parse(zList, req.query);
     const userId = requireUser(req).id;
     // Every session (the record to fix), with what counts as progress so Home's line counts only that (PERSONAL_OFFICE_PLAN).
-    const [list, lens] = await Promise.all([listSessions(userId, { days: q.days, kind: q.kind, project: q.project, subjectId: q.subject }), progressLens(userId)]);
+    const lens = await progressLens(userId);
+    const list = await listSessions(userId, { days: q.days, kind: q.kind, project: q.project, subjectId: q.subject, progress: lens });
     ok(res, { ...list, progressLens: lens });
 });
 

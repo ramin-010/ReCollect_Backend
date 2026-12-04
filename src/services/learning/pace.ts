@@ -9,6 +9,7 @@
  *   minutesPerTopic minutes of study per finished topic, only with 3 or more finished topics that
  *                   have sessions ("not enough yet" otherwise: never a guess)
  */
+import { clockMinutes, clockMinutesBy, type RowTime } from './spans';
 import { addDays, diffDays, type DayString } from './time';
 
 export const PACE_WINDOW_DAYS = 28;
@@ -76,19 +77,22 @@ export function pathPace(input: {
 
 export type MinutesByKind = Record<'study' | 'practice' | 'build' | 'review', number>;
 
-/** Minutes per week per kind for the `weeks` weeks ending with today's, oldest first. */
+/**
+ * Minutes per week per kind for the `weeks` weeks ending with today's, oldest first. TIME_TRUTH_PLAN stage 5 (#9): each
+ * kind's own time and the week's `total`, chats that ran at the same time counted once.
+ */
 export function weeklyMinutes(
-    sessions: ReadonlyArray<{ day: DayString; kind: keyof MinutesByKind; minutes: number | null }>,
+    sessions: ReadonlyArray<RowTime & { day: DayString; kind: keyof MinutesByKind }>,
     today: DayString,
     weeks = 6
-): Array<{ weekStart: DayString; minutes: MinutesByKind }> {
+): Array<{ weekStart: DayString; minutes: MinutesByKind; total: number }> {
     const thisWeek = mondayOf(today);
-    const out = Array.from({ length: weeks }, (_, i) => ({ weekStart: addDays(thisWeek, -7 * (weeks - 1 - i)), minutes: { study: 0, practice: 0, build: 0, review: 0 } as MinutesByKind }));
-    for (const s of sessions) {
-        const w = out.find((x) => s.day >= x.weekStart && s.day <= addDays(x.weekStart, 6));
-        if (w) w.minutes[s.kind] += s.minutes ?? 0;
-    }
-    return out;
+    return Array.from({ length: weeks }, (_, i) => {
+        const weekStart = addDays(thisWeek, -7 * (weeks - 1 - i));
+        const mine = sessions.filter((s) => s.day >= weekStart && s.day <= addDays(weekStart, 6));
+        const by = clockMinutesBy(mine, (s) => s.kind);
+        return { weekStart, minutes: { study: by.get('study') ?? 0, practice: by.get('practice') ?? 0, build: by.get('build') ?? 0, review: by.get('review') ?? 0 }, total: clockMinutes(mine) };
+    });
 }
 
 /** Minutes of sessions per finished topic, over finished topics that have sessions; null below 3. */

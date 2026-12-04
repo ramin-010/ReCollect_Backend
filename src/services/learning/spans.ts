@@ -52,38 +52,55 @@ export const storedSpans = (v: unknown): Span[] | null => (Array.isArray(v) ? jo
 
 // ─── Stage 5: time counted once ────────────────────────────────────────
 
-/** What the union needs of a row. Every reader selects `key` too: a row without one is a typed entry. */
+/** What the union needs of a row. */
 export interface RowTime {
     spans?: unknown;
-    /** The row's key; null for an entry the user typed in the app (it has no place on the clock). */
-    key: string | null;
+    /** The row's key (null: an entry typed in the app). Not used by the rule below; readers select it for the record. */
+    key?: string | null;
     startedAt: Date;
     endedAt: Date | null;
     minutes: number | null;
 }
 
-/**
- * Review F1 (12-04): a typed entry (no key, no spans) says how long, never when: its `startedAt` is the moment it was
- * typed. It is never placed on the clock; totals add its minutes to the union of the placed rows.
- */
-const placeless = (r: RowTime): boolean => !r.key && !(Array.isArray(r.spans) && joinSpans(r.spans).length);
+/** A row's own life may start a little after its time is said to (rounding of minutes, clocks a moment apart). */
+const FIT_SLACK_SEC = 120;
 
 /**
- * A row's spans: the stored ones; else one span of `minutes` ending at `endedAt` (or starting at `startedAt` when it
- * has no end): rows from before 12-04 and agents' rows. A typed entry has none (see `placeless`).
+ * Where a row without spans sits on the clock: one span of `minutes` ending at `endedAt`, **only when that span fits
+ * inside the row's own life** (it does not begin before `startedAt`). Such a row's minutes are time that passed while it
+ * was open: a hook row from before 12-04, an agent's checkpoint whose minutes the server estimated from the chat's
+ * elapsed time. A row whose minutes do not fit (an agent that logged "40 minutes" in one write, an entry typed in the
+ * app, a row with no end) says how long, not when: it is never placed, and totals add its minutes (review F1, widened
+ * 12-04 evening: the first rule, "no key", missed agents' rows that claim minutes).
  */
-export function rowSpans(r: RowTime): Span[] {
-    const stored = Array.isArray(r.spans) ? joinSpans(r.spans) : null;
-    if (stored && stored.length) return stored;
-    if (!r.key) return [];
+function placedSpan(r: RowTime): Span | null {
     const minutes = r.minutes ?? 0;
-    if (minutes <= 0) return [];
-    if (r.endedAt) {
-        const to = Math.floor(r.endedAt.getTime() / 1000);
-        return [[to - minutes * 60, to]];
-    }
-    const from = Math.floor(r.startedAt.getTime() / 1000);
-    return [[from, from + minutes * 60]];
+    if (minutes <= 0 || !r.endedAt) return null;
+    const to = Math.floor(r.endedAt.getTime() / 1000);
+    const from = to - minutes * 60;
+    return from >= Math.floor(r.startedAt.getTime() / 1000) - FIT_SLACK_SEC ? [from, to] : null;
+}
+
+const storedOf = (r: RowTime): Span[] => (Array.isArray(r.spans) ? joinSpans(r.spans) : []);
+
+/** A row whose minutes are added to a total, not placed (see `placedSpan`). */
+const placeless = (r: RowTime): boolean => !storedOf(r).length && (r.minutes ?? 0) > 0 && !placedSpan(r);
+
+/** A session as the API answers it (ISO times), read for the union. */
+export const rowTimeOf = (s: { key: string | null; spans?: unknown; startedAt: string; endedAt: string | null; minutes: number | null }): RowTime => ({
+    key: s.key,
+    spans: s.spans ?? null,
+    startedAt: new Date(s.startedAt),
+    endedAt: s.endedAt ? new Date(s.endedAt) : null,
+    minutes: s.minutes,
+});
+
+/** A row's place on the clock: its stored spans, else its placed span (see `placedSpan`), else none. */
+export function rowSpans(r: RowTime): Span[] {
+    const stored = storedOf(r);
+    if (stored.length) return stored;
+    const placed = placedSpan(r);
+    return placed ? [placed] : [];
 }
 
 /** The minutes a set of rows covers, time that ran at the same time counted once; typed entries are added. */

@@ -45,7 +45,7 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 export function plainCoachNote(e: CoachEvidence): CoachOutput {
     const r = e.revisions;
     const rec = e.record;
-    const minutes = rec ? Object.values(rec.minutes).reduce((a, b) => a + b, 0) : 0;
+    const minutes = rec ? rec.total : 0;
     const strongParts = [
         r.doneInWeek ? `${r.doneInWeek} review${r.doneInWeek === 1 ? '' : 's'} done` : null,
         minutes ? `${formatPlainMinutes(minutes)} logged` : null,

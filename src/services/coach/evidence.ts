@@ -17,6 +17,7 @@
 // Evidence levels: `none` (nothing at all: no activity, nothing due, no backlog, no goals) gets a
 // note without a model call; `little` (at most LITTLE_EVIDENCE_POINTS data points) tells the model
 // to say the week is too thin to judge rather than generalize.
+import { clockMinutes, clockMinutesBy, type RowTime } from '../learning/spans';
 import { addDays, goalForecast, rhythmLast7, startOfDay, weekdayName, type DayString, type GoalForecastStatus } from '../learning';
 import { clip } from '../recall/output';
 
@@ -81,7 +82,8 @@ export interface CoachRows {
      * and tests leave it out.
      */
     record?: {
-        sessions: ReadonlyArray<{ day: DayString; kind: 'study' | 'practice' | 'build' | 'review'; minutes: number | null; outcome: string | null }>;
+        /** TIME_TRUTH_PLAN stage 5: `key`, `spans`, `startedAt`, `endedAt` say when (absent: added as a typed entry). */
+        sessions: ReadonlyArray<{ day: DayString; kind: 'study' | 'practice' | 'build' | 'review'; minutes: number | null; outcome: string | null; key?: string | null; spans?: unknown; startedAt?: Date; endedAt?: Date | null }>;
         weakSpotsOpen: number;
         weakSpotsCleared: number;
         weekTargets: { done: number; total: number } | null;
@@ -136,7 +138,10 @@ export interface CoachEvidence {
     rhythm: { activeDays: number; days: Array<{ day: DayString; weekday: string; active: boolean }> };
     /** The record of the window: minutes per kind, sessions, practice outcomes, weak spots, the week's targets. */
     record: {
+        /** Each kind's own time (they may add up to more than `total` when they ran at once). */
         minutes: Record<'study' | 'practice' | 'build' | 'review', number>;
+        /** The week's time, counted once. */
+        total: number;
         sessions: number;
         practice: { alone: number; hints: number; after_answer: number };
         weakSpots: { open: number; clearedInWeek: number };
@@ -263,15 +268,19 @@ export function buildCoachEvidence(rows: CoachRows, ctx: CoachWindow & { today: 
 
     // ── The record ──
     const sessions = (rows.record?.sessions ?? []).filter((x) => dayInWeek(x.day));
+    // TIME_TRUTH_PLAN stage 5 (#21): each kind's own time and the week's, chats at the same time counted once.
+    const timeOf = (x: (typeof sessions)[number]): RowTime =>
+        x.startedAt ? { key: x.key ?? null, spans: x.spans, startedAt: x.startedAt, endedAt: x.endedAt ?? null, minutes: x.minutes } : { key: null, startedAt: new Date(0), endedAt: null, minutes: x.minutes };
+    const byKind = clockMinutesBy(sessions.map((x) => ({ ...timeOf(x), kind: x.kind })), (x) => x.kind);
     const record = {
-        minutes: { study: 0, practice: 0, build: 0, review: 0 },
+        minutes: { study: byKind.get('study') ?? 0, practice: byKind.get('practice') ?? 0, build: byKind.get('build') ?? 0, review: byKind.get('review') ?? 0 },
+        total: clockMinutes(sessions.map(timeOf)),
         sessions: sessions.length,
         practice: { alone: 0, hints: 0, after_answer: 0 },
         weakSpots: { open: rows.record?.weakSpotsOpen ?? 0, clearedInWeek: rows.record?.weakSpotsCleared ?? 0 },
         weekTargets: rows.record?.weekTargets ?? null,
     };
     for (const x of sessions) {
-        record.minutes[x.kind] += x.minutes ?? 0;
         if (x.kind === 'practice' && (x.outcome === 'alone' || x.outcome === 'hints' || x.outcome === 'after_answer')) record.practice[x.outcome] += 1;
     }
 

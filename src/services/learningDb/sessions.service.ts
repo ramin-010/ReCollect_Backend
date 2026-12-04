@@ -31,13 +31,13 @@ import { Prisma, type FolderTracking, type KindSetBy, type NewFolders, type Prac
 import { prisma, type DbClient } from '../../db/prisma';
 import { addDays, dayOf, startOfDay, type DayString } from '../learning';
 import { LearningHttpError, badRequest, notFound } from '../learning/http';
-import { cleanSpans, storedSpans, type Span } from '../learning/spans';
+import { alongside, cleanSpans, clockMinutes, clockMinutesBy, storedSpans, type Span } from '../learning/spans';
 import { fromDbDay, loadLearningContext, toDbDay } from './common';
 import { pathPlaces, readPath, updateTopicOnPath, type PathTopicJson } from './path.service';
 import { quoted, recordAgentEdit, type AgentActor } from '../agent/agentEditLog';
 import { rememberNotes, type NoteInput } from '../buddy/memory.service';
 import { poke } from '../scheduler/scheduler';
-import { areaOfKind, chatKindData, chatKindOf, mayReset, sessionsOf, trackingOf, type ChatKind, type Lens } from './lens';
+import { areaOfKind, chatKindData, chatKindOf, inLens, mayReset, sessionsOf, trackingOf, type ChatKind, type Lens } from './lens';
 
 export const SESSION_KINDS = ['study', 'practice', 'build', 'review'] as const satisfies readonly SessionKind[];
 export const PRACTICE_OUTCOMES = ['alone', 'hints', 'after_answer'] as const satisfies readonly PracticeOutcome[];
@@ -827,13 +827,18 @@ export async function deleteSession(userId: string, id: string): Promise<{ delet
 
 export interface SessionDayTotal {
     day: DayString;
-    /** Minutes per kind (sessions without minutes count 0). */
+    /** Minutes per kind, each kind's own time (TIME_TRUTH_PLAN D5: chats at the same time counted once within a kind). */
     minutes: Record<SessionKind, number>;
+    /** The day's time, counted once (the kinds may add up to more when they ran at the same time). */
+    total: number;
     count: number;
+    /** What counts as progress that day (the user's progress lens), when the list was asked with it: Home's line. */
+    progress?: { minutes: Record<SessionKind, number>; total: number };
 }
 
 export interface SessionList {
-    sessions: SessionJson[];
+    /** Each with `alongside`: how many other sessions of its day ran beside it (5 minutes or more). */
+    sessions: Array<SessionJson & { alongside?: number }>;
     /** One per day that has sessions, newest first. */
     days: SessionDayTotal[];
 }
@@ -841,7 +846,7 @@ export interface SessionList {
 /** GET /api/sessions: the last `days` local days (today included), newest first. */
 export async function listSessions(
     userId: string,
-    options: { days?: number | undefined; kind?: SessionKind | undefined; project?: string | undefined; subjectId?: string | undefined; lens?: Lens | undefined } = {},
+    options: { days?: number | undefined; kind?: SessionKind | undefined; project?: string | undefined; subjectId?: string | undefined; lens?: Lens | undefined; progress?: Lens | undefined } = {},
     now: Date = new Date()
 ): Promise<SessionList> {
     const ctx = await loadLearningContext(userId, now);
@@ -864,15 +869,28 @@ export async function listSessions(
         take: LIST_LIMIT,
         include: SESSION_INCLUDE,
     });
-    const byDay = new Map<DayString, SessionDayTotal>();
+    // TIME_TRUTH_PLAN stage 5 (#1): a day's total and each kind's minutes are the time their rows cover, counted once.
+    const rowsOfDay = new Map<DayString, typeof rows>();
     for (const r of rows) {
         const day = fromDbDay(r.day);
-        const total = byDay.get(day) ?? { day, minutes: { study: 0, practice: 0, build: 0, review: 0 }, count: 0 };
-        total.minutes[r.kind] += r.minutes ?? 0;
-        total.count += 1;
-        byDay.set(day, total);
+        rowsOfDay.set(day, [...(rowsOfDay.get(day) ?? []), r]);
     }
-    return { sessions: rows.map(serializeSession), days: [...byDay.values()] };
+    const kindMinutes = (rs: typeof rows): Record<SessionKind, number> => {
+        const by = clockMinutesBy(rs, (r) => r.kind);
+        return { study: by.get('study') ?? 0, practice: by.get('practice') ?? 0, build: by.get('build') ?? 0, review: by.get('review') ?? 0 };
+    };
+    const dayTotals: SessionDayTotal[] = [...rowsOfDay].map(([day, rs]) => {
+        const counted = options.progress ? rs.filter((r) => inLens(options.progress!, r.area, r.kind)) : null;
+        return {
+            day,
+            minutes: kindMinutes(rs),
+            total: clockMinutes(rs),
+            count: rs.length,
+            ...(counted ? { progress: { minutes: kindMinutes(counted), total: clockMinutes(counted) } } : {}),
+        };
+    });
+    const sessions = rows.map((r) => ({ ...serializeSession(r), alongside: alongside(r, rowsOfDay.get(fromDbDay(r.day)) ?? []) }));
+    return { sessions, days: dayTotals };
 }
 
 /** Days with a session in [from, to] that the lens sees (the rhythm counts them as active: the progress lens). */
@@ -916,13 +934,13 @@ export async function listProjects(userId: string, now: Date = new Date()): Prom
                 _count: { select: { sessions: true } },
             },
         }),
-        prisma.workSession.groupBy({
-            by: ['projectId'],
+        // TIME_TRUTH_PLAN stage 5 (#4): a folder's 4 weeks are the time its chats cover, two at once counted once.
+        prisma.workSession.findMany({
             where: { userId, projectId: { not: null }, day: { gte: toDbDay(addDays(today, -(PROJECT_RECENT_DAYS - 1))), lte: toDbDay(today) } },
-            _sum: { minutes: true },
+            select: { projectId: true, key: true, spans: true, startedAt: true, endedAt: true, minutes: true },
         }),
     ]);
-    const minutes = new Map(recent.map((r) => [r.projectId, r._sum.minutes ?? 0]));
+    const minutes = clockMinutesBy(recent, (r) => r.projectId);
     const json = rows.map(
         (p): ProjectJson => ({
             _id: p.id,

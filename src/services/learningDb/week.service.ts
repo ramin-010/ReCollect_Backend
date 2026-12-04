@@ -7,6 +7,7 @@
 //   addWeekTarget    POST  /api/week/targets          learning:write (agent: week_target_create)
 //   updateWeekTarget PATCH /api/week/targets/:id      learning:write (agent: week_target_update)
 // The Sunday review's proposals are Suggestion rows (suggestions.service.ts, proposeWeek).
+import { clockMinutes, clockMinutesBy, type RowTime } from '../learning/spans';
 import type { CreatedBy, Prisma, SessionArea, SessionKind, TopicStatus, TodoStatus, WeekMeasure, WeekTargetStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { addDays, startOfDay, type DayString } from '../learning';
@@ -65,7 +66,8 @@ type TargetRow = Prisma.WeekTargetGetPayload<{ include: typeof TARGET_INCLUDE }>
  * topics finished in it, and the person's progress lens (a target on no folder counts what counts as progress).
  */
 export interface WeekActivity {
-    sessions: Array<{ kind: SessionKind; minutes: number | null; subjectId: string | null; projectId: string | null; area: SessionArea }>;
+    /** With what the union needs (TIME_TRUTH_PLAN stage 5): time that ran at the same time counts once. */
+    sessions: Array<RowTime & { kind: SessionKind; subjectId: string | null; projectId: string | null; area: SessionArea }>;
     topicsDone: Array<{ subjectId: string }>;
     lens: ProgressLens;
 }
@@ -75,7 +77,7 @@ export async function loadWeekActivity(userId: string, weekStart: DayString, tz:
     const [sessions, topicsDone, lens] = await Promise.all([
         prisma.workSession.findMany({
             where: { userId, day: { gte: toDbDay(weekStart), lte: toDbDay(weekEnd) } },
-            select: { kind: true, minutes: true, subjectId: true, projectId: true, area: true },
+            select: { kind: true, minutes: true, subjectId: true, projectId: true, area: true, key: true, spans: true, startedAt: true, endedAt: true },
         }),
         prisma.topic.findMany({
             where: { userId, status: 'done', doneAt: { gte: startOfDay(weekStart, tz), lt: startOfDay(addDays(weekEnd, 1), tz) } },
@@ -97,7 +99,8 @@ export function countProgress(
         (!target.subjectId || s.subjectId === target.subjectId) && (target.projectId ? s.projectId === target.projectId : inLens(activity.lens, s.area, s.kind));
     let done = 0;
     if (target.measure === 'practice') done = activity.sessions.filter((s) => s.kind === 'practice' && inScope(s)).length;
-    else if (target.measure === 'minutes') done = activity.sessions.filter(inScope).reduce((sum, s) => sum + (s.minutes ?? 0), 0);
+    // TIME_TRUTH_PLAN stage 5 (#5): the hours the rows that count for it cover, two chats at once counted once.
+    else if (target.measure === 'minutes') done = clockMinutes(activity.sessions.filter(inScope));
     else done = activity.topicsDone.filter((t) => !target.subjectId || t.subjectId === target.subjectId).length;
     return { done: Math.min(done, target.amount), total: target.amount };
 }
@@ -142,7 +145,10 @@ export async function weekTargets(userId: string, weekStart: DayString, tz: stri
 export interface WeekSummary {
     weekStart: DayString;
     targets: { done: number; total: number };
+    /** Each kind's own time (TIME_TRUTH_PLAN #6); the kinds may add up to more than `total` when they ran at once. */
     minutes: Record<SessionKind, number>;
+    /** The week's time, counted once. */
+    total: number;
     topicsDone: number;
     revisionsDone: number;
 }
@@ -151,12 +157,13 @@ export interface WeekSummary {
 export async function weekSummary(userId: string, weekStart: DayString, tz: string): Promise<WeekSummary> {
     const activity = await loadWeekActivity(userId, weekStart, tz);
     const targets = await weekTargets(userId, weekStart, tz, activity);
-    const minutes: Record<SessionKind, number> = { study: 0, practice: 0, build: 0, review: 0 };
-    for (const s of activity.sessions) minutes[s.kind] += s.minutes ?? 0;
+    const by = clockMinutesBy(activity.sessions, (s) => s.kind);
+    const minutes: Record<SessionKind, number> = { study: by.get('study') ?? 0, practice: by.get('practice') ?? 0, build: by.get('build') ?? 0, review: by.get('review') ?? 0 };
+    const total = clockMinutes(activity.sessions);
     const revisionsDone = await prisma.revision.count({
         where: { userId, status: 'done', completedAt: { gte: startOfDay(weekStart, tz), lt: startOfDay(addDays(weekStart, 7), tz) } },
     });
-    return { weekStart, targets: { done: targets.filter((t) => t.done).length, total: targets.length }, minutes, topicsDone: activity.topicsDone.length, revisionsDone };
+    return { weekStart, targets: { done: targets.filter((t) => t.done).length, total: targets.length }, minutes, total, topicsDone: activity.topicsDone.length, revisionsDone };
 }
 
 // ─── Writes ────────────────────────────────────────────────────────────

@@ -87,7 +87,7 @@ export async function getStand(userId: string, now: Date = new Date(), lensAsked
         prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { createdAt: true } }),
         prisma.workSession.findMany({
             where: { userId, day: { gte: fromDay, lte: toDbDay(today) } },
-            select: { day: true, kind: true, minutes: true, outcome: true, area: true, project: { select: { name: true, key: true } }, subject: { select: { name: true } } },
+            select: { day: true, kind: true, minutes: true, outcome: true, area: true, key: true, spans: true, startedAt: true, endedAt: true, project: { select: { name: true, key: true } }, subject: { select: { name: true } } },
         }),
         // Due in the two years, or completed in them (catch-ups of older reviews).
         prisma.revision.findMany({
@@ -128,7 +128,7 @@ export async function getStand(userId: string, now: Date = new Date(), lensAsked
     const rows: StandRows = {
         sessions: sessions
             .filter((s) => inLens(lens, s.area, s.kind))
-            .map((s) => ({ day: fromDbDay(s.day), kind: s.kind, minutes: s.minutes, outcome: s.outcome, area: s.area, place: s.project?.name ?? s.subject?.name ?? null })),
+            .map((s) => ({ day: fromDbDay(s.day), kind: s.kind, minutes: s.minutes, outcome: s.outcome, area: s.area, place: s.project?.name ?? s.subject?.name ?? null, key: s.key, spans: s.spans, startedAt: s.startedAt, endedAt: s.endedAt })),
         revisions: work ? [] : revisions.map((r) => ({ scheduledFor: fromDbDay(r.scheduledFor), completedDay: r.completedAt ? local(r.completedAt) : null, status: r.status })),
         topicsDone: work ? [] : topicsDone.filter((t) => t.doneAt).map((t) => ({ doneDay: local(t.doneAt!), subjectId: t.subjectId })),
         focus: work ? [] : focus.map((f) => ({ day: fromDbDay(f.day), done: f.done })),

@@ -57,7 +57,8 @@ function measureLines(m: Measures): Record<string, string> {
         time_logged: m.totalMinutes ? formatMinutes(m.totalMinutes) : 'nothing',
     };
     const kinds = (Object.entries(m.minutes) as Array<[string, number]>).filter(([, v]) => v > 0);
-    if (kinds.length) out['time_by_kind'] = kinds.map(([k, v]) => `${k} ${formatMinutes(v)}`).join(', ');
+    // TIME_TRUTH_PLAN stage 5 (#20): each kind keeps its own time; when they ran at once they add up to more than the total.
+    if (kinds.length) out['time_by_kind'] = `${kinds.map(([k, v]) => `${k} ${formatMinutes(v)}`).join(', ')}${kinds.reduce((a, [, v]) => a + v, 0) > m.totalMinutes ? ' (some of it at the same time; the total counts it once)' : ''}`;
     if (m.daysWithSitting) out['days_with_30_min_or_more'] = String(m.daysWithSitting);
     if (m.reviews.due || m.reviews.catchUps) {
         out['reviews'] = `${m.reviews.onDay} of ${m.reviews.due} done on their day${m.reviews.late ? `, ${m.reviews.late} done late` : ''}${m.reviews.open ? `, ${m.reviews.open} still open` : ''}${m.reviews.catchUps ? `, ${m.reviews.catchUps} older ones caught up` : ''}`;

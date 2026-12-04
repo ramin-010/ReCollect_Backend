@@ -15,12 +15,19 @@ describe('clockMinutes: the union', () => {
     it('two rows half overlapping count their union', () => {
         expect(clockMinutes([hookRow(at(9), at(11), 'a'), hookRow(at(10), at(12), 'b')])).toBe(180);
     });
-    it('a row without spans is one span of its minutes ending at its end; without an end, from its start', () => {
+    it('a row without spans is one span of its minutes ending at its end, when that fits inside its own life', () => {
         expect(rowSpans({ key: 'cc_o', startedAt: at(8), endedAt: at(12), minutes: 60 })).toEqual([[sec(at(11)), sec(at(12))]]);
-        expect(rowSpans({ key: 'cc_o', startedAt: at(8), endedAt: null, minutes: 30 })).toEqual([[sec(at(8)), sec(at(8, 30))]]);
         expect(rowSpans({ key: 'cc_o', startedAt: at(8), endedAt: at(9), minutes: null })).toEqual([]);
+        // No end, or minutes longer than the row was open: said how long, not when.
+        expect(rowSpans({ key: 'cc_o', startedAt: at(8), endedAt: null, minutes: 30 })).toEqual([]);
+        expect(rowSpans({ key: 's_x', startedAt: at(12), endedAt: at(12, 1), minutes: 40 })).toEqual([]);
         // An old row and a new one over the same hour: one hour.
         expect(clockMinutes([{ key: 'cc_old', startedAt: at(11), endedAt: at(12), minutes: 60 }, hookRow(at(11), at(12), 'x')])).toBe(60);
+    });
+    it('an agent that logged 40 and 30 minutes in two writes at once: 70; its estimated checkpoint beside the hook’s row over the same hour: 60', () => {
+        const now = at(12);
+        expect(clockMinutes([{ key: 's_w1', startedAt: now, endedAt: now, minutes: 40 }, { key: 's_w2', startedAt: now, endedAt: now, minutes: 30 }])).toBe(70);
+        expect(clockMinutes([{ key: 's_c', startedAt: at(11, 10), endedAt: at(12), minutes: 45 }, hookRow(at(11), at(12), 'x')])).toBe(60);
     });
     it('a typed entry (no key) is added, never placed: two typed at once, and one typed while a chat ran (review F1)', () => {
         const typed = (minutes: number): RowTime => ({ key: null, startedAt: at(12), endedAt: null, minutes });

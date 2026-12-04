@@ -3,6 +3,7 @@
 // from the services that already own each part: the brief (goals and pace, today, the week, tasks,
 // Recall), the session list, revisions and tasks done, capture counts, his answers to suggestions.
 import { prisma } from '../../db/prisma';
+import { clockMinutesBy, rowTimeOf } from '../learning/spans';
 import { getBrief, type Brief } from '../brief/brief.service';
 import { listSessions } from '../learningDb/sessions.service';
 import { progressLens } from '../learningDb/lens';
@@ -15,7 +16,7 @@ export interface BuddySignals {
     today: { day: DayString; weekday: string; time: string; isSunday: boolean };
     /** What is left today. */
     now: { reviewsLeft: number; reviewMinutes: number; reviewsDone: number; tasksDueToday: number; tasksOverdue: number; focus: Array<{ text: string; done: boolean }> };
-    days: Array<{ day: DayString; minutes: Record<string, number>; sessions: number; firstStart: string | null; lastEnd: string | null; lateNight: boolean; reviewsDone: number; tasksDone: number }>;
+    days: Array<{ day: DayString; minutes: Record<string, number>; total: number; sessions: number; firstStart: string | null; lastEnd: string | null; lateNight: boolean; reviewsDone: number; tasksDone: number }>;
     /** The last 7 days against the 7 before. */
     week: { minutes: number; minutesBefore: number; activeDays: number; activeDaysBefore: number; lateNights: number; reviewsDone: number; tasksDone: number };
     partOfDay: { morning: number; afternoon: number; evening: number; night: number };
@@ -68,13 +69,15 @@ export async function buddySignals(userId: string, now: Date = new Date(), brief
     for (let i = 0; i < SIGNAL_DAYS; i++) {
         const day = addDays(ctx.today, -i);
         const own = sessions.sessions.filter((s) => s.day === day);
-        const minutes: Record<string, number> = {};
-        for (const s of own) minutes[s.kind] = (minutes[s.kind] ?? 0) + (s.minutes ?? 0);
+        // TIME_TRUTH_PLAN stage 5 (#22): each kind's own time and the day's, chats at the same time counted once.
+        const kinds = sessions.days.find((d) => d.day === day);
+        const minutes: Record<string, number> = Object.fromEntries(Object.entries(kinds?.minutes ?? {}).filter(([, m]) => m > 0));
         const starts = own.map((s) => s.startedAt).sort();
         const ends = own.map((s) => s.endedAt).filter((e): e is string => !!e).sort();
         days.push({
             day,
             minutes,
+            total: kinds?.total ?? 0,
             sessions: own.length,
             firstStart: starts[0] ? clock(starts[0], ctx.tz) : null,
             lastEnd: ends.length ? clock(ends[ends.length - 1]!, ctx.tz) : null,
@@ -83,7 +86,7 @@ export async function buddySignals(userId: string, now: Date = new Date(), brief
             tasksDone: tasks.filter((t) => t.completedAt && dayOfInstant(t.completedAt) === day).length,
         });
     }
-    const total = (d: BuddySignals['days'][number]) => Object.values(d.minutes).reduce((a, m) => a + m, 0);
+    const total = (d: BuddySignals['days'][number]) => d.total;
     const last7 = days.slice(0, 7);
     const before7 = days.slice(7);
     const parts = { morning: 0, afternoon: 0, evening: 0, night: 0 };
@@ -92,8 +95,8 @@ export async function buddySignals(userId: string, now: Date = new Date(), brief
         const key = h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 17 ? 'afternoon' : h >= 17 && h < 22 ? 'evening' : 'night';
         parts[key] += s.minutes ?? 0;
     }
-    const projects = new Map<string, number>();
-    for (const s of sessions.sessions) if (s.project) projects.set(s.project.name, (projects.get(s.project.name) ?? 0) + (s.minutes ?? 0));
+    // Each project's own time (two chats in one project at once counted once; projects in parallel each keep theirs).
+    const projects = clockMinutesBy(sessions.sessions.map((s) => ({ ...rowTimeOf(s), name: s.project?.name ?? null })), (r) => r.name);
 
     const suggestions30: BuddySignals['suggestions30'] = {};
     for (const g of decided) {
