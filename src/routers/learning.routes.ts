@@ -113,6 +113,8 @@ router.put('/sessions/by-key/:key', sessionAuth, sessions.putSessionByKeyHandler
 router.patch('/sessions/by-key/:key/kind', sessionAuth, sessions.setChatKindHandler);
 router.post('/sessions', sessionAuth, sessions.createSessionHandler);
 router.get('/sessions', sessionAuth, sessions.listSessionsHandler);
+// TIME_TRUTH_PLAN stage 4.9: the rows of one chat, by key prefix (the hook's one rebuild of its last 14 days).
+router.get('/sessions/keys', sessionAuth, sessions.sessionKeysHandler);
 router.patch('/sessions/:id', sessionAuth, sessions.updateSessionHandler);
 router.delete('/sessions/:id', sessionAuth, sessions.deleteSessionHandler);
 router.get('/projects', sessionAuth, sessions.listProjectsHandler);

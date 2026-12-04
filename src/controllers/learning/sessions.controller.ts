@@ -17,6 +17,8 @@ import {
     folderRules,
     listProjects,
     listSessions,
+    retireSessionByKey,
+    sessionKeys,
     setChatKindByKey,
     setFolderByKey,
     updateProject,
@@ -25,6 +27,7 @@ import {
 } from '../../services/learningDb/sessions.service';
 import { CHAT_KINDS, FOLDER_TRACKING, PROJECT_KINDS, progressLens } from '../../services/learningDb/lens';
 import { handler, ok, param, parse, zDay, zId } from './common';
+import { badRequest } from '../../services/learning/http';
 
 const zKind = z.enum(SESSION_KINDS);
 /** The sanity bound of a free-text field at the door; the service cuts it to its real limit. */
@@ -64,20 +67,32 @@ const zWrite = z
         /** EASY_SETUP_PLAN §7: what this chat is, and who said so (the agent, or the user's own words). */
         chatKind: z.enum(CHAT_KINDS).optional(),
         kindBy: z.enum(['agent', 'chat']).optional(),
+        /** TIME_TRUTH_PLAN stage 3 (the hook): when the time happened, [[fromSec, toSec], ...]; the service cleans them. */
+        spans: z.array(z.tuple([z.number().int(), z.number().int()])).max(400).optional(),
+        /** The day on the PC's clock this row is for: the server picks that day's row. */
+        localDay: zDay.optional(),
+        /** The PC's zone (kept for later; not stored). */
+        tz: z.string().max(60).optional(),
+        /** The hook takes back a row it sent (it no longer exists on the PC). */
+        retire: z.boolean().optional(),
     })
     .strict();
 
 /** PUT /api/sessions/by-key/:key → { session, topic, weakSpots, topicEditId } */
 export const putSessionByKeyHandler = handler(async (req, res) => {
-    const { said, ...input } = parse(zWrite, req.body);
+    const { said, tz: _tz, retire, ...input } = parse(zWrite, req.body);
     const user = requireUser(req);
+    if (retire) {
+        if (input.source !== 'hook' || !isTokenRequest(req)) throw badRequest('retire is for the hook only');
+        return ok(res, await retireSessionByKey(user.id, param(req, 'key'), input.localDay));
+    }
     const out = await upsertSessionByKey({ userId: user.id, actor: isTokenRequest(req) ? agentActor(req) : null }, param(req, 'key'), input);
     // E3: his own words about himself, passed on for his buddy (a work folder's chat has no checkpoint).
     if (said?.length) await queueRelayedWords(user.id, param(req, 'key'), said);
     ok(res, out);
 });
 
-const zCreate = zWrite.omit({ kindIfNew: true, titleIfNew: true, source: true, weakSpots: true, cleared: true, topicStatus: true, learned: true, projectKind: true, chatKind: true, kindBy: true }).extend({ title: z.string().min(1).max(SOFT), day: zDay.optional() });
+const zCreate = zWrite.omit({ kindIfNew: true, titleIfNew: true, source: true, weakSpots: true, cleared: true, topicStatus: true, learned: true, projectKind: true, chatKind: true, kindBy: true, spans: true, localDay: true, tz: true, retire: true }).extend({ title: z.string().min(1).max(SOFT), day: zDay.optional() });
 
 /** POST /api/sessions (the app: a manual entry) → the session */
 export const createSessionHandler = handler(async (req, res) => {
@@ -177,4 +192,12 @@ const zFolderPut = z
 export const putFolderByKeyHandler = handler(async (req, res) => {
     const input = parse(zFolderPut, req.body);
     ok(res, await setFolderByKey(requireUser(req).id, param(req, 'key'), input, isTokenRequest(req) ? 'chat' : 'app'));
+});
+
+const zKeys = z.object({ prefix: z.string().regex(/^[A-Za-z0-9_.:-]{4,80}$/, 'a key prefix of 4 to 80 letters, digits, _ . : or -') });
+
+/** GET /api/sessions/keys?prefix= → the user's rows whose key starts so: { key, day, source, spans } (spans: whether it has them) */
+export const sessionKeysHandler = handler(async (req, res) => {
+    const q = parse(zKeys, req.query);
+    ok(res, await sessionKeys(requireUser(req).id, q.prefix));
 });

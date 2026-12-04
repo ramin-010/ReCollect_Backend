@@ -34,6 +34,32 @@ describe('GET /api/mirror', () => {
     });
 });
 
+describe('goalPaths (TIME_TRUTH_PLAN stage 1: the brief reads only these)', () => {
+    it('gives each active goal the paths the whole mirror gives it, and nothing for a goal that is not active', async () => {
+        const user = await createTestUser();
+        const sys = await createSubjectRow(user.id, 'System Design');
+        const dsa = await createSubjectRow(user.id, 'DSA');
+        const sysTopics = (await api(user).post(`/api/subjects/${sys.id}/path`, { titles: ['Caching', 'Queues', 'Sharding'] })).body.data.path.topics as Array<{ _id: string }>;
+        const dsaTopics = (await api(user).post(`/api/subjects/${dsa.id}/path`, { titles: ['Arrays', 'Graphs'] })).body.data.path.topics as Array<{ _id: string }>;
+        await api(user).patch(`/api/topics/${sysTopics[0]!._id}/path`, { status: 'done' });
+        await api(user).patch(`/api/topics/${dsaTopics[0]!._id}/path`, { status: 'done' });
+        // An archived topic counts in neither.
+        await prisma.topic.update({ where: { id: sysTopics[2]!._id }, data: { isArchived: true } });
+        const two = (await api(user).post('/api/goals', { title: 'Offer', deadline: '2027-05-16', subjectIds: [sys.id, dsa.id] })).body.data;
+        const paused = (await api(user).post('/api/goals', { title: 'Side', deadline: '2027-03-01', subjectIds: [dsa.id] })).body.data;
+        await prisma.goal.update({ where: { id: paused._id }, data: { status: 'archived' } });
+
+        const { getMirror, goalPaths } = await import('../../src/services/mirror/mirror.service');
+        const mirror = await getMirror(user.id);
+        const paths = await goalPaths(user.id);
+        expect(mirror.goals).toHaveLength(1);
+        for (const g of mirror.goals) expect(paths.get(g._id)).toEqual(g.paths);
+        expect(paths.get(two._id)!.map((p) => p.subject.name)).toEqual(['System Design', 'DSA']);
+        expect(paths.get(two._id)![0]).toMatchObject({ done: 1, total: 2 });
+        expect(paths.has(paused._id)).toBe(false);
+    });
+});
+
 describe('GET /api/mirror/stand', () => {
     it('stands the last 7 days against the 7 before: a new account has nothing before, and the verdict says so', async () => {
         const user = await createTestUser();

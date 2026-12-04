@@ -31,6 +31,7 @@ import { Prisma, type FolderTracking, type KindSetBy, type NewFolders, type Prac
 import { prisma, type DbClient } from '../../db/prisma';
 import { addDays, dayOf, startOfDay, type DayString } from '../learning';
 import { LearningHttpError, badRequest, notFound } from '../learning/http';
+import { cleanSpans, storedSpans, type Span } from '../learning/spans';
 import { fromDbDay, loadLearningContext, toDbDay } from './common';
 import { pathPlaces, readPath, updateTopicOnPath, type PathTopicJson } from './path.service';
 import { quoted, recordAgentEdit, type AgentActor } from '../agent/agentEditLog';
@@ -128,6 +129,9 @@ export interface SessionJson {
     /** EASY_SETUP_PLAN §7: what the chat is (Personal, Study, Work), and who said so (`folder`: it follows its folder). */
     chatKind: ChatKind;
     kindSetBy: KindSetBy;
+    /** TIME_TRUTH_PLAN: when the time happened (null: one span of `minutes` ending at `endedAt`), and who keeps it. */
+    spans: Span[] | null;
+    timedBy: SessionSource | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -163,6 +167,8 @@ export function serializeSession(r: SessionRow): SessionJson {
         area: r.area,
         chatKind: chatKindOf(r),
         kindSetBy: r.kindSetBy,
+        spans: storedSpans(r.spans),
+        timedBy: r.timedBy,
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
     };
@@ -327,6 +333,10 @@ export interface SessionInput {
     chatKind?: ChatKind | undefined;
     /** Who said what the chat is: the agent, or the user themselves (their words, /study). */
     kindBy?: 'agent' | 'chat' | undefined;
+    /** TIME_TRUTH_PLAN: when the time happened, [[fromSec, toSec], ...] (the hook). */
+    spans?: Array<[number, number]> | undefined;
+    /** TIME_TRUTH_PLAN: the day on the client's clock this row is for (the hook): the server picks that day's row. */
+    localDay?: string | undefined;
 }
 
 export interface SessionWriteResult {
@@ -404,8 +414,21 @@ const validDate = (iso: string | undefined | null): Date | null => {
 export function inferKind(key: string, input: Pick<SessionInput, 'outcome' | 'problem' | 'topicId' | 'subjectId' | 'score' | 'weakSpots' | 'project'>): SessionKind {
     if (input.outcome || input.problem) return 'practice';
     if (input.topicId || input.subjectId || input.score || input.weakSpots?.length) return 'study';
-    if (input.project || key.startsWith('cc_')) return 'build';
+    if (input.project || key.startsWith('cc_') || key.startsWith('ag_')) return 'build';
     return 'study';
+}
+
+/**
+ * TIME_TRUTH_PLAN stage 3: the day a hook's write is for: the day it names, when that is within a day of its start in
+ * the user's zone (a PC on another clock files by its own day); else the start's day; null when it names none (an
+ * older hook: its rows never roll).
+ */
+export function hookDay(input: Pick<SessionInput, 'localDay' | 'startedAt'>, tz: string): DayString | null {
+    if (!input.localDay || !/^\d{4}-\d{2}-\d{2}$/.test(input.localDay)) return null;
+    const start = validDate(input.startedAt);
+    if (!start) return input.localDay as DayString;
+    const startDay = dayOf(start, tz);
+    return Math.abs(Date.parse(`${input.localDay}T00:00:00Z`) - Date.parse(`${startDay}T00:00:00Z`)) <= 86_400_000 ? (input.localDay as DayString) : startDay;
 }
 
 /** A checkpoint's minutes when it sends none (S1.1 #5): see FIRST_WRITE_CAP_MIN. */
@@ -463,17 +486,29 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
 
     const source: SessionSource = writer.actor ? (input.source === 'hook' ? 'hook' : 'agent') : 'user';
     // A chat that goes on into a new day (11-26 bug: Wednesday's study counted on Tuesday, the day its key began):
-    // a checkpoint on a later day writes that day's own row, `<key>:dYYYYMMDD`, carrying what the chat is.
+    // a write for a later day lands in that day's own row, `<key>:dYYYYMMDD`, carrying what the chat is. An agent's
+    // day is today; TIME_TRUTH_PLAN stage 3: the hook names its day (`localDay`), so the hook and the agent write one
+    // row a day under one key.
+    const targetDay = source === 'agent' ? ctx.today : source === 'hook' ? hookDay(input, ctx.tz) : null;
     let writeKey = key;
     let existing = await prisma.workSession.findUnique({ where: { userId_key: { userId, key } } });
     let carried: typeof existing = null;
     let rollStart: Date | null = null;
-    if (existing && source === 'agent' && fromDbDay(existing.day) !== ctx.today) {
-        writeKey = dayKey(key, ctx.today);
+    if (existing && targetDay && fromDbDay(existing.day) !== targetDay) {
+        writeKey = dayKey(key, targetDay);
         carried = existing;
         existing = await prisma.workSession.findUnique({ where: { userId_key: { userId, key: writeKey } } });
-        // Today's part starts at midnight, or at the chat's last write when that was later (a write just after midnight).
-        if (!existing) rollStart = new Date(Math.max(startOfDay(ctx.today, ctx.tz).getTime(), carried.updatedAt.getTime()));
+        // An agent's day part starts at midnight, or at the chat's last write when that was later (a write just after
+        // midnight); the hook's starts where its time does.
+        if (!existing && source === 'agent') rollStart = new Date(Math.max(startOfDay(ctx.today, ctx.tz).getTime(), carried.updatedAt.getTime()));
+    } else if (!existing && targetDay) {
+        // Review F3 (12-04): the chat's first row is gone (deleted in the app, taken back) while this day's row
+        // `<key>:d…` is there: that is the day's row, never a second one beside it.
+        const dayRow = await prisma.workSession.findUnique({ where: { userId_key: { userId, key: dayKey(key, targetDay) } } });
+        if (dayRow) {
+            writeKey = dayRow.key!;
+            existing = dayRow;
+        }
     }
     const base = existing ?? carried;
     const topicId = input.topicId === undefined ? base?.topicId ?? null : filing.topic?.id ?? null;
@@ -490,9 +525,31 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     // A study folder's coding sessions are study, not build (PERSONAL_OFFICE_PLAN §2.1).
     const kindIfNew: SessionKind | undefined = folder?.kind === 'study' && (input.kindIfNew === undefined || input.kindIfNew === 'build') ? 'study' : input.kindIfNew;
     const kind: SessionKind = input.kind ?? base?.kind ?? kindIfNew ?? (folder?.kind === 'study' ? 'study' : inferKind(key, { ...input, topicId, subjectId }));
-    // A chat's checkpoint without minutes gets an estimate; the hook sends active minutes.
-    const minutes = input.minutes !== undefined ? input.minutes : source === 'agent' ? estimateMinutes(existing, startedAt, now) : undefined;
-    const endedAt = input.endedAt !== undefined ? validDate(input.endedAt) : source === 'agent' ? now : undefined;
+    // A chat's checkpoint without minutes gets an estimate; the hook sends active minutes. TIME_TRUTH_PLAN: a row the
+    // hook times is never estimated over (its minutes and end are the hook's).
+    // Review F2 (12-04): a row the hook times (or the user corrected) keeps its minutes and end against an agent's
+    // write, sent or not: a row's minutes and its spans never disagree.
+    const hookTimed = existing?.timedBy === 'hook' || existing?.timedBy === 'user';
+    const kept = source === 'agent' && hookTimed;
+    if (kept && ((input.minutes !== undefined && input.minutes !== null) || input.endedAt !== undefined)) cut.push('minutes');
+    const estimate = source === 'agent' && !hookTimed;
+    const minutes = kept ? undefined : input.minutes !== undefined ? input.minutes : estimate ? estimateMinutes(existing, startedAt, now) : undefined;
+    const endedAt = kept ? undefined : input.endedAt !== undefined ? validDate(input.endedAt) : estimate ? now : undefined;
+    // When the time happened: the hook's spans as sent. An agent's row keeps none (its minutes are an estimate; read as
+    // one span ending at its end, the same as rows from before), only who keeps its time.
+    let spans: Span[] | undefined;
+    let timedBy: SessionSource | undefined;
+    if (source === 'hook' && input.spans) {
+        const clean = cleanSpans(input.spans, validDate(input.startedAt) ?? startedAt);
+        spans = clean.spans;
+        timedBy = 'hook';
+        if (clean.cut) cut.push('spans');
+    } else if (source === 'agent' && !hookTimed && typeof minutes === 'number') {
+        timedBy = 'agent';
+    }
+    // The hook knows when the chat began: an earlier start than the row's (a checkpoint made it minutes in) is kept.
+    const hookStart = source === 'hook' && existing ? validDate(input.startedAt) : null;
+    const earlierStart = hookStart && hookStart < existing!.startedAt ? hookStart : null;
     // A work folder's sessions keep no branch or commit subjects (company text), whatever the PC sent.
     const commits = work ? [] : (input.details?.commits?.filter(Boolean) ?? []);
     const keptDetails: typeof details = work && details !== undefined && input.details !== null ? { commits: [] } : details;
@@ -528,6 +585,9 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
         ...(marked ? { area: marked.area, kindSetBy: input.kindBy! } : {}),
         ...(minutes !== undefined ? { minutes } : {}),
         ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(spans !== undefined ? { spans: spans as Prisma.InputJsonValue } : {}),
+        ...(timedBy ? { timedBy } : {}),
+        ...(earlierStart ? { startedAt: earlierStart } : {}),
         ...(score ?? {}),
         ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
         ...(input.problem !== undefined ? { problem: input.problem === null ? null : cleanText(input.problem, PROBLEM_MAX) || null } : {}),
@@ -547,7 +607,7 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     try {
         row = existing
             ? await prisma.workSession.update({ where: { id: existing.id }, data, select: ROW })
-            : await prisma.workSession.create({ data: { userId, key: writeKey, startedAt, day: toDbDay(dayOf(startedAt, ctx.tz)), ...data }, select: ROW });
+            : await prisma.workSession.create({ data: { userId, key: writeKey, startedAt, day: toDbDay(targetDay && source === 'hook' ? targetDay : dayOf(startedAt, ctx.tz)), ...data }, select: ROW });
     } catch (err) {
         // Two first checkpoints at once: the other made the row; write over it.
         if (!existing && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -635,6 +695,29 @@ export async function upsertSessionByKey(writer: SessionWriter, key: string, inp
     return { session: serializeSession(fresh), topic, weakSpots: open, topicEditId, learned, dayPart, staleStep, cut };
 }
 
+/**
+ * TIME_TRUTH_PLAN stage 3: the hook takes back a row it sent that no longer exists on the PC (a chat marked "work from
+ * the start" after two stretches were sent). The day's row is found as a write finds it. A row only the hook wrote,
+ * with no topic and no next step, is deleted; any other keeps what the agent gave it and loses only its time.
+ */
+export async function retireSessionByKey(userId: string, key: string, localDay: string | undefined): Promise<{ retired: boolean }> {
+    if (!SESSION_KEY_RE.test(key)) throw badRequest('A session key is 1 to 80 letters, digits, _ . : or -', 'BAD_KEY');
+    let row = await prisma.workSession.findUnique({ where: { userId_key: { userId, key } } });
+    // The day's row: the key's own when it is that day's, else `<key>:d…` (also when the key's own row is gone).
+    if (localDay && (!row || fromDbDay(row.day) !== localDay)) row = await prisma.workSession.findUnique({ where: { userId_key: { userId, key: dayKey(key, localDay as DayString) } } });
+    if (!row) return { retired: false };
+    if (row.source === 'hook' && !row.topicId && !row.nextStep) await prisma.workSession.delete({ where: { id: row.id } });
+    else await prisma.workSession.update({ where: { id: row.id }, data: { minutes: 0, spans: [], timedBy: 'hook' }, select: { id: true } });
+    return { retired: true };
+}
+
+/** TIME_TRUTH_PLAN stage 4.9: the user's rows whose key starts with `prefix` (one chat's rows, with their project's key), at most 200. */
+export async function sessionKeys(userId: string, prefix: string): Promise<Array<{ key: string; day: DayString; source: SessionSource; spans: boolean; project: string | null }>> {
+    const rows = await prisma.workSession.findMany({ where: { userId, key: { startsWith: prefix } }, select: { key: true, day: true, source: true, spans: true, timedBy: true, project: { select: { key: true } } }, orderBy: { day: 'asc' }, take: 200 });
+    // `spans`: the row's time is kept already (spans, or the user's own minutes: review F2), so a rebuild leaves it.
+    return rows.map((r) => ({ key: r.key!, day: fromDbDay(r.day), source: r.source, spans: Array.isArray(r.spans) || r.timedBy === 'user', project: r.project?.key ?? null }));
+}
+
 /** POST /api/sessions: a manual entry (no key), by the app. */
 export async function createSession(userId: string, input: SessionInput & { title: string; day?: string | undefined }, now: Date = new Date()): Promise<SessionJson> {
     const ctx = await loadLearningContext(userId, now);
@@ -695,7 +778,8 @@ export async function updateSession(
         where: { id },
         data: {
             ...(title !== undefined ? { title } : {}),
-            ...(patch.minutes !== undefined ? { minutes: patch.minutes } : {}),
+            // Review F2: their own minutes are the row's time now: its spans go, and an agent no longer estimates over it.
+            ...(patch.minutes !== undefined ? { minutes: patch.minutes, spans: Prisma.DbNull, timedBy: 'user' as const } : {}),
             ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
             ...(patch.day !== undefined ? { day: toDbDay(patch.day as DayString) } : {}),
             ...(patch.nextStep !== undefined ? { nextStep: patch.nextStep === null ? null : cleanText(patch.nextStep, NEXT_STEP_MAX) || null } : {}),

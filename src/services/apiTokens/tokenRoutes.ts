@@ -112,6 +112,7 @@ export const TOKEN_ROUTES: readonly TokenRoute[] = [
     route('PUT', '/api/sessions/by-key/:key', 'sessions:write'),
     route('PATCH', '/api/sessions/by-key/:key/kind', 'sessions:write'), // EASY_SETUP_PLAN §7: what a chat is (set_chat)
     route('GET', '/api/sessions', 'read'),
+    route('GET', '/api/sessions/keys', 'read'), // TIME_TRUTH_PLAN 4.9: one chat's rows (the hook's one rebuild)
     route('GET', '/api/projects', 'read'),
     // EASY_SETUP_PLAN: the folders' rules (the hooks), a folder by its key (set_folder), the PC's own sign-in.
     route('GET', '/api/projects/rules', 'read'),

@@ -14,7 +14,7 @@ import { loadLearningContext } from '../learningDb/common';
 import { folderKindOf, progressLens } from '../learningDb/lens';
 import type { NextUpJson } from '../learningDb/path.service';
 import { reviewDue, weekStartOf, weekTargets } from '../learningDb/week.service';
-import { getMirror } from '../mirror/mirror.service';
+import { goalPaths } from '../mirror/mirror.service';
 import { taskSummary } from '../tasks/tasks.service';
 import { listDecisions } from '../learningDb/decisions.service';
 import { buddyBrief, type BuddyBrief } from '../buddy/memory.service';
@@ -157,7 +157,10 @@ async function fullBrief(userId: string, options: { project?: string | undefined
     const ctx = await loadLearningContext(userId, now);
     const window = coachWindow(ctx.today);
     const weekStart = weekStartOf(ctx.today);
-    const [today, settings, sessions, project, coachRows, targets, review, mirror, tasks, dueDecisions, projectDecisions, buddy, asks] = await Promise.all([
+    // TIME_TRUTH_PLAN stage 1: every reader at once (the brief took 4.4 s on production, where each database round trip
+    // costs ~75 ms; the hook gave up at 3 s): only the goals' paths of the mirror, and the threads and the work log in
+    // the same batch instead of after it.
+    const [today, settings, sessions, project, coachRows, targets, review, paths, tasks, dueDecisions, projectDecisions, buddy, asks, onMind, work] = await Promise.all([
         getToday(userId, now),
         getLearningSettings(userId),
         progressLens(userId).then((lens) => listSessions(userId, { days: 14, lens }, now)),
@@ -165,15 +168,15 @@ async function fullBrief(userId: string, options: { project?: string | undefined
         loadCoachRows(userId, ctx, window),
         weekTargets(userId, weekStart, ctx.tz),
         reviewDue(userId, ctx.today),
-        getMirror(userId, now),
+        goalPaths(userId, now),
         taskSummary(userId, now),
         listDecisions(userId, { due: true }, now),
         options.project ? listDecisions(userId, { project: options.project }, now) : Promise.resolve([]),
         buddyBrief(userId, { project: options.project }),
         options.work || !options.asks ? Promise.resolve([]) : openAsks(userId, 'brief', now),
+        options.work ? Promise.resolve([]) : onMindOf(userId, now),
+        workForBrief(userId, {}, now),
     ]);
-    const onMind = options.work ? [] : await onMindOf(userId, now);
-    const work = await workForBrief(userId, {}, now);
     const topicIds = today.next.map((n) => n.topic._id);
     const [weak, last] = await Promise.all([openWeakSpotsOf(userId, topicIds), lastSessionsOf(userId, topicIds)]);
     const evidence = buildCoachEvidence(coachRows, { ...window, today: ctx.today, tz: ctx.tz });
@@ -192,7 +195,7 @@ async function fullBrief(userId: string, options: { project?: string | undefined
             progress: g.progress,
             forecast: g.forecast,
             nextMilestone: g.nextMilestone,
-            paths: (mirror.goals.find((m) => m._id === g._id)?.paths ?? []).map((p) => ({ subject: p.subject.name, done: p.done, total: p.total, perWeek: p.perWeek, requiredPerWeek: p.requiredPerWeek, landsOn: p.landsOn, status: p.status })),
+            paths: (paths.get(g._id) ?? []).map((p) => ({ subject: p.subject.name, done: p.done, total: p.total, perWeek: p.perWeek, requiredPerWeek: p.requiredPerWeek, landsOn: p.landsOn, status: p.status })),
         })),
         tasks,
         decisions: {

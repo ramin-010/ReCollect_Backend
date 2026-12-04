@@ -24,7 +24,10 @@ export const getBriefHandler = handler(async (req, res) => {
     const userId = requireUser(req).id;
     if (q.view === 'buddy') return ok(res, await buddyView(userId));
     // An agent's brief reads the buddy's open questions (and marks them shown there); the app's own uses don't.
+    const t = Date.now();
     const brief = await getBrief(userId, { project: q.project, key: q.key, work: !!q.work, asks: true });
+    // TIME_TRUTH_PLAN stage 1: how long the brief took, for anyone timing it from outside (the hook waits 8 s at most).
+    res.set('Server-Timing', `brief;dur=${Date.now() - t}`);
     // E3: his words about this chat, for his buddy: only from a token that may write sessions, never at work.
     if (q.about && !q.work && (!isTokenRequest(req) || req.auth?.scopes?.includes('sessions:write'))) await queueRelayedWords(userId, brief.session.key, [q.about]);
     ok(res, brief);

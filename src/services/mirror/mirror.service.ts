@@ -112,8 +112,23 @@ export async function getMirror(userId: string, now: Date = new Date()): Promise
     });
 
     const minutes = weeklyMinutes(recentSessions, today, WEEKS);
-    const weeks = [];
-    for (const w of minutes) weeks.push({ ...w, targets: (await weekSummary(userId, w.weekStart, ctx.tz)).targets });
+    // TIME_TRUTH_PLAN stage 1: the six weeks' summaries read at once (one after another they were ~70 round trips in a
+    // row: 2.9 s of the brief's 4.4 s on production). weekSummary only reads.
+    const summaries = await Promise.all(minutes.map((w) => weekSummary(userId, w.weekStart, ctx.tz)));
+    const weeks = minutes.map((w, i) => ({ ...w, targets: summaries[i]!.targets }));
 
     return { today, goals: goalsJson, subjects: subjectsJson, weeks };
+}
+
+/**
+ * The paths of each active goal, by goal id: the mirror's `goals[].paths` without the rest of the mirror (the brief
+ * reads only these; the whole mirror cost it ~80 queries). Same goals, same topics, same pace as getMirror.
+ */
+export async function goalPaths(userId: string, now: Date = new Date()): Promise<Map<string, MirrorPath[]>> {
+    const ctx = await loadLearningContext(userId, now);
+    const [goals, topics] = await Promise.all([
+        prisma.goal.findMany({ where: { userId, status: 'active' }, select: { id: true, deadline: true, subjects: goalInclude.subjects }, orderBy: { deadline: 'asc' } }),
+        prisma.topic.findMany({ where: { userId, isArchived: false }, select: { id: true, subjectId: true, status: true, doneAt: true } }),
+    ]);
+    return new Map(goals.map((g) => [g.id, pathsOfGoal(g, topics, ctx)]));
 }

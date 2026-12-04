@@ -1808,6 +1808,11 @@ model WorkSession {
   area       SessionArea      @default(personal)
   /// EASY_SETUP_PLAN §7: who set what this chat is (its area and kind); `folder` = it follows its folder.
   kindSetBy  KindSetBy        @default(folder)
+  /// TIME_TRUTH_PLAN: when the time happened, [[fromSec, toSec], ...] (at most 200); `minutes` is their total. Null: one
+  /// span of `minutes` ending at `endedAt` (rows before 12-04, typed entries).
+  spans      Json?
+  /// TIME_TRUTH_PLAN: who keeps this row's time (`hook`: an agent's checkpoint no longer estimates it); null = nobody.
+  timedBy    SessionSource?
   createdAt  DateTime         @default(now())
   updatedAt  DateTime         @updatedAt
 
