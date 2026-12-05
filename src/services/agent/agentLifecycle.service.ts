@@ -158,7 +158,7 @@ export async function removeTopicForAgent(actor: AgentActor, id: string, input: 
 
 export async function undoTopicDelete(userId: string, id: string, data: Json): Promise<void> {
     if (await prisma.topic.findUnique({ where: { id }, select: { id: true } })) return;
-    const row = revive((data['row'] ?? {}) as Json, TOPIC_DATES, ['legacyCanvas']);
+    const row = revive((data['row'] ?? {}) as Json, TOPIC_DATES, ['legacyCanvas', 'schedule']);
     const subject = typeof row['subjectId'] === 'string' ? await prisma.subject.findFirst({ where: { id: row['subjectId'], userId }, select: { id: true } }) : null;
     if (!subject) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: its subject is gone");
     await prisma.topic.create({ data: { ...(row as Prisma.TopicUncheckedCreateInput), id, userId, docId: null } });

@@ -10,6 +10,7 @@ import {
     planFor,
     replaceSchedule,
     rescheduleRevision,
+    ruleOf,
     startPlan,
     STANDARD,
     thenDay,
@@ -162,6 +163,21 @@ describe('parseSchedule', () => {
         expect(describeSchedule({ kind: 'weekly', weekdays: [1, 4] })).toBe('every Monday and Thursday');
         expect(describeSchedule({ kind: 'monthly', day: 15 })).toBe('the 15th of every month');
         expect(describeSchedule({ kind: 'dates', dates: ['2026-12-10', '2026-12-11', '2026-12-12'] })).toBe('3 set days');
+    });
+});
+
+describe('ruleOf', () => {
+    it('a stored rule of any kind reads back as saved (set dates too); nothing stored is the standard', () => {
+        const rules: ScheduleRule[] = [
+            { kind: 'spaced', days: [2, 9] },
+            { kind: 'dates', dates: ['2026-12-10', '2027-03-01'] },
+            { kind: 'weekly', weekdays: [1, 4] },
+            { kind: 'monthly', day: 31 },
+            { kind: 'every', days: 14 },
+        ];
+        for (const r of rules) expect(ruleOf(JSON.parse(JSON.stringify(r)))).toEqual(r);
+        expect(ruleOf(null)).toEqual(STANDARD);
+        expect(ruleOf({ kind: 'nonsense' })).toEqual(STANDARD);
     });
 });
 

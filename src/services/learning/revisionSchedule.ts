@@ -53,7 +53,7 @@ function rising(list: readonly (number | string)[]): boolean {
  * A schedule from a request body, checked: throws BAD_SCHEDULE with a sentence the UI can show. `today` bounds a
  * set date (after today, at most MAX_DAYS_AHEAD ahead).
  */
-export function parseSchedule(input: unknown, today: DayString, opts: { allowDates?: boolean } = {}): ScheduleRule {
+export function parseSchedule(input: unknown, today: DayString, opts: { allowDates?: boolean; stored?: boolean } = {}): ScheduleRule {
   assertDay(today);
   if (!input || typeof input !== 'object') return bad('A schedule needs a kind: spaced, dates, weekly, monthly or every.');
   const o = input as Record<string, unknown>;
@@ -72,8 +72,9 @@ export function parseSchedule(input: unknown, today: DayString, opts: { allowDat
       if (!Array.isArray(dates) || dates.length === 0) return bad('Pick at least one day.');
       if (dates.length > MAX_REVIEWS) return bad(`At most ${MAX_REVIEWS} days.`);
       if (!dates.every((d) => isValidDay(d))) return bad('Each day is written YYYY-MM-DD.');
+      // A rule read back from storage keeps its days (they were checked when it was saved, against that day).
       const last = addDays(today, MAX_DAYS_AHEAD);
-      if (!dates.every((d) => (d as string) > today && (d as string) <= last)) return bad('Pick days after today, at most two years ahead.');
+      if (!opts.stored && !dates.every((d) => (d as string) > today && (d as string) <= last)) return bad('Pick days after today, at most two years ahead.');
       if (!rising(dates as string[])) return bad('Each day once, in order.');
       return { kind: 'dates', dates: [...(dates as DayString[])] };
     }
@@ -108,8 +109,7 @@ export function parseDefault(input: unknown, today: DayString): ScheduleRule {
 export function ruleOf(stored: unknown): ScheduleRule {
   if (!stored || typeof stored !== 'object') return STANDARD;
   try {
-    // A far "today" keeps stored set dates valid (they were checked when saved).
-    return parseSchedule(stored, '1970-01-01');
+    return parseSchedule(stored, '1970-01-01', { stored: true });
   } catch {
     return STANDARD;
   }
