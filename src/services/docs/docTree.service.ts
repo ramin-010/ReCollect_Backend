@@ -217,26 +217,53 @@ export async function lessonOf(docId: string, userId: string, db: DbClient = pri
     return { topicId: nearest.id, docId: nearest.docId, title: docTitle?.trim() || nearest.title, subjectId: nearest.subjectId, subjectName: subject?.name ?? '' };
 }
 
-/** D5: the docs inside this one that are lessons of this user; the trash too (a page restored comes back where it was). */
-export async function lessonsBelow(docId: string, userId: string, db: DbClient = prisma): Promise<Array<{ docId: string; title: string; trashed: boolean }>> {
-    const inside = await descendantsOf(docId, db, { trashed: 'all' });
-    if (!inside.length) return [];
-    const topics = await db.topic.findMany({ where: { userId, docId: { in: inside.map((r) => r.id) } }, select: { docId: true } });
-    const ids = new Set(topics.map((t) => t.docId));
-    return inside.filter((r) => ids.has(r.id)).map((r) => ({ docId: r.id, title: r.title.trim() || 'Untitled', trashed: !!r.trashedAt }));
+/** REVISION_SCHEDULE_PLAN §5.1: the lesson above a doc (the nearest topic of this user strictly above it), or null. */
+export async function lessonAbove(docId: string, userId: string, db: DbClient = prisma): Promise<LessonRef | null> {
+    const parentId = (await db.doc.findUnique({ where: { id: docId }, select: { parentId: true } }))?.parentId;
+    return parentId ? lessonOf(parentId, userId, db) : null;
 }
 
-const titleList = (rows: ReadonlyArray<{ title: string; trashed: boolean }>): string =>
-    rows.slice(0, 3).map((r) => `"${r.title}"${r.trashed ? ' (in the trash)' : ''}`).join(', ') + (rows.length > 3 ? ` and ${rows.length - 3} more` : '');
-
-/** D5, before a doc is filed under a subject: 409 when a page above it, or one inside it, is a lesson already. */
-export async function assertCanBeLesson(docId: string, userId: string, db: DbClient = prisma): Promise<void> {
-    const above = await lessonOf(docId, userId, db);
-    if (above && above.docId !== docId) {
-        throw new ErrorResponse(409, `This page is inside the lesson "${above.title}" and is revised with it. Only a page outside a lesson can be filed under a subject.`);
+/**
+ * REVISION_SCHEDULE_PLAN R2: the pages a doc's review covers: the pages inside it, except a page that has coming
+ * reviews of its own, and the pages inside such a page (it is reviewed on its own schedule).
+ */
+export async function coveredPages(docId: string, userId: string, db: DbClient = prisma): Promise<DescendantRow[]> {
+    const inside = await pagesInside(docId, userId, db);
+    if (!inside.length) return inside;
+    const own = await db.topic.findMany({
+        where: { userId, docId: { in: inside.map((r) => r.id) }, revisions: { some: { status: 'pending' } } },
+        select: { docId: true },
+    });
+    const cut = new Set(own.map((t) => t.docId));
+    const removed = new Set<string>();
+    const out: DescendantRow[] = [];
+    for (const r of inside) {
+        // Tree order: a parent comes before its pages.
+        if (cut.has(r.id) || (r.parentId && removed.has(r.parentId))) removed.add(r.id);
+        else out.push(r);
     }
-    const below = await lessonsBelow(docId, userId, db);
-    if (below.length) throw new ErrorResponse(409, `Pages inside this doc are lessons already (${titleList(below)}): a doc that holds lessons can't be one itself.`);
+    return out;
+}
+
+/** §4.4: the pages inside a doc with coming reviews of their own (what the Start step asks about). */
+export async function pagesWithOwnSchedule(
+    docId: string,
+    userId: string,
+    db: DbClient = prisma
+): Promise<Array<{ docId: string; title: string; topicId: string; next: string }>> {
+    const inside = await pagesInside(docId, userId, db);
+    if (!inside.length) return [];
+    const topics = await db.topic.findMany({
+        where: { userId, docId: { in: inside.map((r) => r.id) } },
+        select: { id: true, docId: true, revisions: { where: { status: 'pending' }, orderBy: { scheduledFor: 'asc' }, take: 1, select: { scheduledFor: true } } },
+    });
+    const byDoc = new Map(topics.filter((t) => t.revisions.length).map((t) => [t.docId, t]));
+    return inside
+        .filter((r) => byDoc.has(r.id))
+        .map((r) => {
+            const t = byDoc.get(r.id)!;
+            return { docId: r.id, title: r.title.trim() || 'Untitled', topicId: t.id, next: t.revisions[0]!.scheduledFor.toISOString().slice(0, 10) };
+        });
 }
 
 /** Below this gap between two neighbours, the parent's pages are renumbered 1024 apart. */
@@ -318,15 +345,7 @@ export async function moveDoc(userId: string, docId: string, to: MoveTarget): Pr
             throw new ErrorResponse(409, "A doc can't go inside itself or inside one of its own pages");
         }
         if (target) {
-            const targetLesson = await lessonOf(target.id, userId, tx);
-            if (targetLesson) {
-                const own = await tx.topic.findUnique({ where: { userId_docId: { userId, docId } }, select: { id: true } });
-                const below = own ? [] : await lessonsBelow(docId, userId, tx);
-                if (own || below.length) {
-                    const name = own ? doc.title.trim() || 'Untitled' : below[0]!.title;
-                    throw new ErrorResponse(409, `"${name}" is a lesson with its own reviews: it can't sit inside the lesson "${targetLesson.title}". Move it elsewhere, or take it off its subject first.`);
-                }
-            }
+            // REVISION_SCHEDULE_PLAN R1: a lesson may sit inside a lesson; it keeps its topic and its reviews.
             const targetLevel = (await ancestorsOf(target.id, tx)).length + 1;
             const height = inside.reduce((m, r) => Math.max(m, r.depth), 0);
             if (targetLevel + 1 + height > MAX_DEPTH) throw new ErrorResponse(409, 'That would nest its pages too deep');

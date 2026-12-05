@@ -1,7 +1,7 @@
 // What Recall asks about, read from the database: a revision with its item, the item's text
 // (a topic's doc as Markdown, live if an editor has it open; a capture's title, text and link),
 // and the questions of earlier reviews of the same item.
-import { pagesInside } from '../docs/docTree.service';
+import { coveredPages } from '../docs/docTree.service';
 import type { Prisma, RecallGrade } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { captureTitle } from '../../db/serializers/learning';
@@ -60,8 +60,9 @@ export async function materialOf(userId: string, rev: RecallRevision): Promise<R
         const doc = await findAccessibleDoc(rev.topic.docId, userId);
         if (!doc) return null;
         const { json, title } = currentContent(doc);
-        // DOC_PAGES_PLAN §8.2: the pages inside a lesson are revised with it: their text follows the lesson's.
-        const pages = await pagesInside(doc.id, userId);
+        // DOC_PAGES_PLAN §8.2, REVISION_SCHEDULE_PLAN R2: the pages inside are revised with it (their text follows the
+        // lesson's), except a page with coming reviews of its own and the pages inside that one.
+        const pages = await coveredPages(doc.id, userId);
         const parts: Array<{ title: string; markdown: string }> = [];
         for (const p of pages) {
             const row = await prisma.doc.findUnique({ where: { id: p.id }, select: { id: true, title: true, yjsState: true } });

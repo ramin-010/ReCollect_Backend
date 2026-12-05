@@ -3,11 +3,11 @@
 import { describeSchedule, isRepeating, ruleOf } from '../learning/revisionSchedule';
 import { Prisma } from '@prisma/client';
 import type { CaptureType, QuickNoteCategory } from '@prisma/client';
-import { prisma } from '../../db/prisma';
+import { prisma, type TxClient } from '../../db/prisma';
 import { isUniqueViolation } from '../../db/errors';
 import { batchDeleteFromCloud } from '../../utils/cloudinary';
 import { findAccessibleDoc } from '../docs/docs.service';
-import { assertCanBeLesson, lessonOf, lessonsBelow } from '../docs/docTree.service';
+import { coveredPages, lessonAbove, lessonOf, pagesWithOwnSchedule } from '../docs/docTree.service';
 import { nextRevisionAction } from '../learning';
 import { badRequest, conflict, notFound } from '../learning/http';
 import {
@@ -21,7 +21,7 @@ import {
     type ChainRevisionJson,
 } from '../../db/serializers/learning';
 import { loadLearningContext, toEngineRevision } from './common';
-import { createRevisionChain, loadChain, rethrowAlreadyStarted, scheduleFrom } from './revisions.service';
+import { createRevisionChain, joinPages, loadChain, rethrowAlreadyStarted, scheduleFrom, type JoinedPage } from './revisions.service';
 import { deleteStoredFiles } from './uploads.service';
 
 /** Revise's default subject colour. */
@@ -128,14 +128,14 @@ export async function topicByDoc(userId: string, docId: string, now: Date = new 
     const topic = await prisma.topic.findUnique({ where: { userId_docId: { userId, docId } } });
     // STUDY_FLOW_PLAN §4.4: the doc's revision card (its pointer; the card route says 404 if its heading is gone).
     const hasCard = !!doc.cardBlockId;
-    // DOC_PAGES_PLAN §3.2 (D5): a page inside a lesson has no topic of its own; it is revised with that lesson.
+    // REVISION_SCHEDULE_PLAN §4.4: the lesson above (set also when this doc has its own topic), whether that lesson's
+    // review covers it now, and the pages inside with coming reviews of their own (the Start step asks about them).
+    const [lesson, pagesOwn] = await Promise.all([lessonAbove(docId, userId), pagesWithOwnSchedule(docId, userId)]);
     if (!topic) {
-        const lesson = await lessonOf(docId, userId);
-        // D5's other side: a doc that holds lessons (a hub) can't be one; the Subject row says why (lessons in the trash count).
-        const lessonsInside = lesson ? 0 : (await lessonsBelow(docId, userId)).length;
-        return { topic: null, chain: [] as ChainRevisionJson[], nextAction: { kind: 'start' as const }, hasCard, lesson, ...(lessonsInside ? { lessonsInside } : {}) };
+        return { topic: null, chain: [] as ChainRevisionJson[], nextAction: { kind: 'start' as const }, hasCard, lesson, coveredBy: !!lesson, pagesOwn };
     }
     const rows = await prisma.revision.findMany({ where: { topicId: topic.id }, orderBy: chainOrder });
+    const coveredBy = !!lesson && !rows.some((r) => r.status === 'pending');
     const action = nextRevisionAction(rows.map(toEngineRevision), ctx.today);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const nextAction =
@@ -144,7 +144,7 @@ export async function topicByDoc(userId: string, docId: string, now: Date = new 
             : { ...action, next: serializeChainRevision(byId.get(action.next.id)!) };
     // REVISION_SCHEDULE_PLAN §4.4: the rule its reviews follow, and its words.
     const schedule = ruleOf(topic.schedule);
-    return { topic: serializeTopic(topic, doc.title), chain: serializeChain(rows), nextAction, hasCard, lesson: null, schedule, scheduleText: describeSchedule(schedule) };
+    return { topic: serializeTopic(topic, doc.title), chain: serializeChain(rows), nextAction, hasCard, lesson, coveredBy, pagesOwn, schedule, scheduleText: describeSchedule(schedule) };
 }
 
 /**
@@ -210,10 +210,13 @@ export async function createTopic(userId: string, input: CreateTopicInput, now: 
     await ownedSubjectOr404(userId, input.subjectId);
     const existing = await prisma.topic.findUnique({ where: { userId_docId: { userId, docId: input.docId } }, select: { id: true } });
     if (existing) throw conflict('This doc is already a topic', 'TOPIC_EXISTS');
-    // DOC_PAGES_PLAN D5: one lesson per branch.
-    await assertCanBeLesson(input.docId, userId);
+    // REVISION_SCHEDULE_PLAN R1 (DOC_PAGES_PLAN D5 withdrawn): any page can be a lesson. R10: a page that gets its own
+    // topic takes the notes written on it (and on its pages without a topic) from the lesson above.
+    const above = await lessonAbove(input.docId, userId);
+    const notePages = above ? [input.docId, ...(await coveredPages(input.docId, userId)).map((r) => r.id)] : [];
 
     let topicId: string;
+    let joined: JoinedPage[] = [];
     try {
         topicId = await prisma.$transaction(async (tx) => {
             const ctx = await loadLearningContext(userId, now, tx);
@@ -221,7 +224,11 @@ export async function createTopic(userId: string, input: CreateTopicInput, now: 
                 data: { userId, subjectId: input.subjectId, docId: input.docId, title: doc.title, tags: normalizeTags(input.tags ?? []) },
                 select: { id: true },
             });
-            if (input.startRevisions !== false) await createRevisionChain(tx, userId, { topicId: topic.id }, ctx.today, scheduleFrom(input.schedule, ctx.today));
+            if (input.startRevisions !== false) {
+                await createRevisionChain(tx, userId, { topicId: topic.id }, ctx.today, scheduleFrom(input.schedule, ctx.today));
+                if (input.pages === 'join') joined = await joinPages(tx, userId, input.docId);
+            }
+            if (above) await tx.capture.updateMany({ where: { userId, topicId: above.topicId, docId: { in: notePages } }, data: { topicId: topic.id } });
             await tx.subject.update({ where: { id: input.subjectId }, data: { lastActiveAt: now }, select: { id: true } });
             return topic.id;
         });
@@ -230,7 +237,20 @@ export async function createTopic(userId: string, input: CreateTopicInput, now: 
         return rethrowAlreadyStarted(err);
     }
     const topic = await prisma.topic.findUniqueOrThrow({ where: { id: topicId } });
-    return { topic: serializeTopic(topic, doc.title), chain: await loadChain({ topicId }) };
+    return { topic: serializeTopic(topic, doc.title), chain: await loadChain({ topicId }), ...(joined.length ? { joined } : {}) };
+}
+
+/**
+ * REVISION_SCHEDULE_PLAN R10: a topic goes (its revisions cascade); when its doc sits under a lesson, the notes it
+ * held go back to that lesson first, so they show in its panel. Without a lesson above, the notes keep their subject.
+ */
+export async function removeTopicKeepingNotes(db: TxClient | typeof prisma, userId: string, topicId: string): Promise<number> {
+    const topic = await db.topic.findFirst({ where: { id: topicId, userId }, select: { docId: true } });
+    if (!topic) return 0;
+    const above = topic.docId ? await lessonAbove(topic.docId, userId, db) : null;
+    if (above && above.topicId !== topicId) await db.capture.updateMany({ where: { userId, topicId }, data: { topicId: above.topicId } });
+    const { count } = await db.topic.deleteMany({ where: { id: topicId, userId } });
+    return count;
 }
 
 async function ownedTopicOr404(userId: string, topicId: string) {
@@ -258,7 +278,7 @@ export async function updateTopic(userId: string, topicId: string, input: { subj
 
 /** #15: the topic and its revisions go; the doc stays; its captures keep their subject (topicId SET NULL). */
 export async function deleteTopic(userId: string, topicId: string): Promise<{ deleted: true }> {
-    const { count } = await prisma.topic.deleteMany({ where: { id: topicId, userId } });
+    const count = await prisma.$transaction((tx) => removeTopicKeepingNotes(tx, userId, topicId));
     if (count === 0) throw notFound();
     return { deleted: true };
 }

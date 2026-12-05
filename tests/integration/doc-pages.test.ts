@@ -180,29 +180,27 @@ describe("the tree's rules (DOC_PAGES_PLAN stage 2)", () => {
         expect(await prisma.doc.count({ where: { id: d._id } })).toBe(1);
     });
 
-    it('lessons: one per branch; a page inside a lesson says its lesson and has no topic', async () => {
+    // REVISION_SCHEDULE_PLAN R1 (12-05): DOC_PAGES_PLAN D5's one lesson per branch is withdrawn.
+    it('lessons: any page can be one; a page inside a lesson says its lesson; a lesson moves inside a lesson', async () => {
         const user = await createLearner();
         const s = await createSubjectRow(user.id, 'System design');
         const a = await make(user, 'Caching');
         const b = await make(user, 'Eviction', a._id);
         expect((await file(user, a._id, s.id)).status).toBe(201);
-        const inside = await file(user, b._id, s.id);
-        expect(inside.status).toBe(409);
-        expect(inside.body.message).toContain('inside the lesson "Caching"');
+        const byDoc = await api(user).get(`/api/topics/by-doc/${b._id}`);
+        expect(byDoc.body.data.topic).toBeNull();
+        expect(byDoc.body.data.lesson).toMatchObject({ docId: a._id, title: 'Caching', subjectName: 'System design' });
+        expect(byDoc.body.data.coveredBy).toBe(true);
+        expect((await file(user, b._id, s.id)).status).toBe(201);
         const hub = await make(user, 'Hub');
         const l1 = await make(user, 'L1', hub._id);
         const l2 = await make(user, 'L2', hub._id);
         expect((await file(user, l1._id, s.id)).status).toBe(201);
         expect((await file(user, l2._id, s.id)).status).toBe(201);
-        const holds = await file(user, hub._id, s.id);
-        expect(holds.status).toBe(409);
-        expect(holds.body.message).toContain('lessons already ("L1", "L2")');
+        expect((await file(user, hub._id, s.id)).status).toBe(201);
         const nest = await api(user).patch(`/api/docs/${l1._id}`, { parentId: l2._id });
-        expect(nest.status).toBe(409);
-        expect(nest.body.message).toContain('"L1" is a lesson with its own reviews');
-        const byDoc = await api(user).get(`/api/topics/by-doc/${b._id}`);
-        expect(byDoc.body.data.topic).toBeNull();
-        expect(byDoc.body.data.lesson).toMatchObject({ docId: a._id, title: 'Caching', subjectName: 'System design' });
+        expect(nest.status).toBe(200);
+        expect(await prisma.topic.count({ where: { docId: l1._id } })).toBe(1);
     });
 
     it('notes keep their lesson and remember their page; a page deleted or moved out forgets them, the lesson keeps them', async () => {

@@ -18,7 +18,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { deleteOrLeaveDoc } from '../docs/docs.service';
-import { descendantsOf } from '../docs/docTree.service';
+import { descendantsOf, lessonAbove } from '../docs/docTree.service';
 import type { DbClient } from '../../db/prisma';
 import { notFound } from '../learning/http';
 
@@ -56,6 +56,8 @@ interface Relink {
 interface Payload {
     rows: Partial<Record<ModelKey, Row[]>>;
     relink: { workSession: Relink[]; weekTarget: Relink[]; decision: Relink[]; capture: Relink[] };
+    /** REVISION_SCHEDULE_PLAN §5.4: pages of another subject's lessons lifted out of its docs; undo puts them back. */
+    detached?: Array<{ id: string; parentId: string | null; position: number }>;
 }
 
 export interface SubjectDeletionJson {
@@ -76,6 +78,8 @@ export interface DeletionCounts {
     revisions: number;
     tasks: number;
     sessions: number;
+    /** REVISION_SCHEDULE_PLAN §5.4: pages inside its docs that are lessons of another subject: they stay (top level). */
+    pagesKept?: number;
 }
 
 type Tx = Prisma.TransactionClient;
@@ -125,6 +129,12 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
     const docIds = new Set(
         (await db.doc.findMany({ where: { id: { in: topics.map((t) => t.docId).filter((d): d is string => !!d) }, userId, trashedAt: null }, select: { id: true } })).map((d) => d.id),
     );
+    // REVISION_SCHEDULE_PLAN §5.4: a lesson of this subject that sits inside a lesson of another subject stays where it
+    // is (its topic and reviews go with this subject; the page belongs to the other lesson).
+    for (const id of [...docIds]) {
+        const above = await lessonAbove(id, userId, db as DbClient);
+        if (above && above.subjectId !== subjectId) docIds.delete(id);
+    }
     const todos = (await db.todo.findMany({ where: { userId, workspaceId: null } })).filter((t) => linkedDocIds(t, docIds));
     const todoIds = todos.map((t) => t.id);
     const todoTags = await db.todoTag.findMany({ where: { todoId: { in: todoIds } } });
@@ -135,8 +145,25 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
     const decisions = await db.decision.findMany({ where: { userId, subjectId }, select: { id: true, subjectId: true } });
     const pointing = await db.capture.findMany({ where: { topicId: { in: topicIds }, NOT: { subjectId } }, select: { id: true, topicId: true } });
     // DOC_PAGES_PLAN §3.2: the live pages inside each of its docs go to the trash with it (taken along by that doc).
+    // REVISION_SCHEDULE_PLAN §5.4: a page that is a lesson of another subject is left out, with its pages, and lifted to
+    // the top level.
     const pageOf = new Map<string, string>();
-    for (const root of docIds) for (const r of await descendantsOf(root, db as DbClient)) if (!docIds.has(r.id)) pageOf.set(r.id, root);
+    const detached: Array<{ id: string; parentId: string | null; position: number }> = [];
+    for (const root of docIds) {
+        const inside = await descendantsOf(root, db as DbClient);
+        const other = new Set(
+            (await db.topic.findMany({ where: { userId, docId: { in: inside.map((r) => r.id) }, NOT: { subjectId } }, select: { docId: true } })).map((t) => t.docId)
+        );
+        const skipped = new Set<string>();
+        for (const r of inside) {
+            if (docIds.has(r.id)) continue;
+            if (other.has(r.id)) {
+                detached.push({ id: r.id, parentId: r.parentId, position: r.position });
+                skipped.add(r.id);
+            } else if (r.parentId && skipped.has(r.parentId)) skipped.add(r.id);
+            else pageOf.set(r.id, root);
+        }
+    }
     const payload: Payload = {
         rows: {
             subject: [subject as unknown as Row],
@@ -154,6 +181,7 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
             reminder: reminders as unknown as Row[],
         },
         relink: { workSession: sessions, weekTarget: weekTargets, decision: decisions, capture: pointing },
+        ...(detached.length ? { detached } : {}),
     };
     const counts: DeletionCounts = {
         docs: docIds.size + pageOf.size,
@@ -162,6 +190,7 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
         revisions: revisions.length,
         tasks: todos.length,
         sessions: sessions.length,
+        ...(detached.length ? { pagesKept: detached.length } : {}),
     };
     return { subject, payload, docIds: [...docIds, ...pageOf.keys()], pageOf, counts };
 }
@@ -209,6 +238,8 @@ export async function deleteSubjectWithUndo(userId: string, subjectId: string, n
                     expiresAt: new Date(now.getTime() + UNDO_DAYS * DAY_MS),
                 },
             });
+            const lifted = payload.detached ?? [];
+            if (lifted.length) await tx.doc.updateMany({ where: { id: { in: lifted.map((d) => d.id) }, userId }, data: { parentId: null } });
             const lessonDocs = docIds.filter((id) => !pageOf.has(id));
             if (lessonDocs.length) await tx.doc.updateMany({ where: { id: { in: lessonDocs } }, data: { trashedAt: now, trashedWithId: null } });
             for (const root of lessonDocs) {
@@ -261,6 +292,11 @@ export async function undoSubjectDeletion(userId: string, deletionId: string, no
             for (const w of payload.relink.weekTarget ?? []) await tx.weekTarget.updateMany({ where: { id: w.id, userId }, data: { subjectId: w.subjectId ?? null, topicId: w.topicId ?? null, todoId: w.todoId ?? null } });
             for (const d of payload.relink.decision ?? []) await tx.decision.updateMany({ where: { id: d.id, userId }, data: { subjectId: d.subjectId ?? null } });
             for (const c of payload.relink.capture ?? []) if (c.topicId && topicIds.has(c.topicId)) await tx.capture.updateMany({ where: { id: c.id, topicId: null }, data: { topicId: c.topicId } });
+            // §5.4: lifted pages go back under their parent while it is still there and they are still at the top.
+            for (const d of payload.detached ?? []) {
+                if (!d.parentId || !(await tx.doc.findFirst({ where: { id: d.parentId, userId, trashedAt: null }, select: { id: true } }))) continue;
+                await tx.doc.updateMany({ where: { id: d.id, userId, parentId: null }, data: { parentId: d.parentId, position: d.position } });
+            }
             await tx.subjectDeletion.delete({ where: { id: row.id } });
             return { subjectId: row.subjectId, name: row.name };
         },

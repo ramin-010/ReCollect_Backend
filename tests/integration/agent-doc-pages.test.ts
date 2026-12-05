@@ -20,14 +20,16 @@ async function setup() {
 const para = (word: string, n: number, times = 90) => Array.from({ length: n }, (_, i) => `${word} ${i} `.repeat(times).trim()).join('\n\n');
 
 describe('pages inside docs, for agents (DOC_PAGES_PLAN stage 2)', () => {
-    it('a page under a lesson takes no subject, topic or schedule of its own', async () => {
+    it('a page under a lesson is revised with it, or on its own with revise (filed under the lesson’s subject)', async () => {
         const { user, agent, make } = await setup();
         const s = await createSubjectRow(user.id, 'Databases');
         const lesson = await make('Indexes', 'B-trees.');
         expect((await api(user).post('/api/topics', { docId: lesson, subjectId: s.id, startRevisions: false })).status).toBe(201);
-        const refused = await agent.post('/api/agent/docs', { title: 'Practice', markdown: 'Q1', parentId: lesson, subjectId: s.id, revise: true });
-        expect(refused.status).toBe(400);
-        expect(refused.body.message).toContain('A page inside the lesson "Indexes" is revised with it');
+        // REVISION_SCHEDULE_PLAN §5.1 (8): revise without a subject takes the lesson's.
+        const own = await agent.post('/api/agent/docs', { title: 'Drills', markdown: 'Q1', parentId: lesson, revise: true });
+        expect(own.status).toBe(201);
+        expect(own.body.data.subject).toMatchObject({ id: s.id });
+        expect(own.body.data.topicId).toEqual(expect.any(String));
         const made = await agent.post('/api/agent/docs', { title: 'Practice', markdown: 'Q1', parentId: lesson });
         expect(made.body.data.parent).toEqual({ id: lesson, title: 'Indexes' });
         const page = made.body.data.id as string;

@@ -9,6 +9,7 @@
 //   POST  /api/agent/revisions/:id/uncomplete         learning:write  revision_uncomplete (Undo: done again)
 //   PATCH /api/agent/sessions/:id { minutes?, day?, title?, kind? }   sessions:write  session_update
 //   POST  /api/agent/sessions/:id/delete              sessions:write  session_delete (Undo: back with its id)
+import { removeTopicKeepingNotes } from '../learningDb/items.service';
 import type { Prisma, SessionKind } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { LearningHttpError } from '../learning/http';
@@ -173,7 +174,8 @@ export async function describeTopicRemoval(userId: string, id: string): Promise<
 
 export async function runTopicRemoval(userId: string, id: string): Promise<string> {
     const t = await topicFacts(userId, id);
-    await prisma.topic.deleteMany({ where: { id, userId } });
+    // REVISION_SCHEDULE_PLAN R10: its notes go back to the lesson above, if any.
+    await prisma.$transaction((tx) => removeTopicKeepingNotes(tx, userId, id));
     return `Took "${t.doc?.title || t.title}" off its path`;
 }
 

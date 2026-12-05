@@ -15,7 +15,8 @@
 //   revision_schedule                 the scheduled revisions go (409 once one was done)
 //   subject_create                    the subject goes (409 once it holds topics or notes)
 // A row someone already deleted counts as undone. Each edit can be undone once.
-import { parseStoredRows, undoScheduleChange } from '../learningDb/revisions.service';
+import { removeTopicKeepingNotes } from '../learningDb/items.service';
+import { parseStoredRows, restoreItemRevisions, undoScheduleChange } from '../learningDb/revisions.service';
 import { ruleOf } from '../learning/revisionSchedule';
 import type { AgentEdit, AgentEditKind, GoalStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma';
@@ -484,9 +485,15 @@ async function unscheduleRevisions(userId: string, data: UndoData): Promise<void
     });
     if (done > 0) throw new ErrorResponse(409, "Can't undo: it was already revised");
     if (createdTopic) {
-        await prisma.topic.deleteMany({ where: { id: topicId!, userId } }); // its revisions go with it
+        await prisma.$transaction((tx) => removeTopicKeepingNotes(tx, userId, topicId!)); // its revisions go with it; notes back to the lesson above (R10)
     } else if (revisionIds.length > 0) {
         await prisma.revision.deleteMany({ where: { id: { in: revisionIds }, userId, status: 'pending' } });
+    }
+    // REVISION_SCHEDULE_PLAN §5.3: pages that joined this schedule get their own reviews back.
+    const joined = Array.isArray(data['joined']) ? (data['joined'] as Array<Record<string, unknown>>) : [];
+    for (const j of joined) {
+        if (typeof j['topicId'] !== 'string') continue;
+        await restoreItemRevisions(userId, { topicId: j['topicId'] }, j['rows']).catch(() => undefined);
     }
 }
 

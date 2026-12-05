@@ -5,6 +5,7 @@
 // DailyHistory). Completions store the engine's CompletionUndo on the revision so an undo
 // restores the later cycles' dates exactly; the streak snapshots make the same-day undo exact.
 // Responses are loaded after the commit (relation includes never run on the tx client).
+import { pagesWithOwnSchedule } from '../docs/docTree.service';
 import { Prisma } from '@prisma/client';
 import type { Revision as RevisionRow } from '@prisma/client';
 import { prisma, type TxClient } from '../../db/prisma';
@@ -306,24 +307,51 @@ async function lockItem(tx: TxClient, target: RevisionTarget): Promise<void> {
     }
 }
 
+/** A page whose coming reviews were stopped by a join (R3): what its Undo puts back. */
+export interface JoinedPage {
+    topicId: string;
+    docId: string;
+    title: string;
+    rows: StoredRow[];
+}
+
+/**
+ * REVISION_SCHEDULE_PLAN R3: "revise them with this doc": the coming reviews of every page inside with its own stop
+ * (topics, done reviews and notes stay); by R2 the doc's review then covers them.
+ */
+export async function joinPages(tx: TxClient, userId: string, docId: string): Promise<JoinedPage[]> {
+    const own = await pagesWithOwnSchedule(docId, userId, tx);
+    const out: JoinedPage[] = [];
+    for (const p of own) {
+        const stopped = await stopItemRevisions(userId, { topicId: p.topicId }, tx);
+        out.push({ topicId: p.topicId, docId: p.docId, title: p.title, rows: stopped.rows });
+    }
+    return out;
+}
+
 /** POST /api/revisions/start { topicId } | { captureId }, with `schedule` (else the user's default). */
 export async function startItemRevisions(
     userId: string,
     target: RevisionTarget,
     now: Date = new Date(),
     opts: { schedule?: unknown; pages?: 'keep' | 'join' } = {}
-): Promise<{ chain: ChainRevisionJson[] }> {
+): Promise<{ chain: ChainRevisionJson[]; joined?: JoinedPage[] }> {
+    let joined: JoinedPage[] = [];
     try {
         await prisma.$transaction(async (tx) => {
             const ctx = await loadLearningContext(userId, now, tx);
             await ownedItemOr404(tx, userId, target);
             await lockItem(tx, target);
             await createRevisionChain(tx, userId, target, ctx.today, scheduleFrom(opts.schedule, ctx.today));
+            if (opts.pages === 'join' && 'topicId' in target) {
+                const docId = (await tx.topic.findUnique({ where: { id: target.topicId }, select: { docId: true } }))?.docId;
+                if (docId) joined = await joinPages(tx, userId, docId);
+            }
         });
     } catch (err) {
         rethrowAlreadyStarted(err);
     }
-    return { chain: await loadChain(target) };
+    return { chain: await loadChain(target), ...(joined.length ? { joined } : {}) };
 }
 
 /** A pending row as stored for an undo (stop, change, join): enough to put it back as it was. */

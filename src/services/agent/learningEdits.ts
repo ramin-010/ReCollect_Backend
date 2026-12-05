@@ -86,7 +86,7 @@ export const logTopicCreate = agentEdit('revision_schedule', {
             summary: chain.length > 0 ? `Scheduled ${title} for revision` : `Filed ${title} under a subject`,
             entityId: data.topic?._id ?? null,
             docId: data.topic?.docId ?? null,
-            undoData: { createdTopic: true, topicId: data.topic?._id ?? null, revisionIds: chain.map((r) => r._id) },
+            undoData: { createdTopic: true, topicId: data.topic?._id ?? null, revisionIds: chain.map((r) => r._id), joined: data.joined ?? [] },
         };
     },
 });
@@ -116,7 +116,7 @@ export const logRevisionStart = agentEdit<{ existing: string[]; title: string; d
             summary: `Scheduled ${quoted(before.title)} for revision`,
             entityId: topicId ?? (typeof req.body?.captureId === 'string' ? req.body.captureId : null),
             docId: before.docId,
-            undoData: { createdTopic: false, topicId, revisionIds: created },
+            undoData: { createdTopic: false, topicId, revisionIds: created, joined: data.joined ?? [] },
         };
     },
 });

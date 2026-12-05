@@ -201,16 +201,14 @@ const canvasesField = (reports: readonly CanvasReport[], ids: readonly string[])
 export async function createDocFromMarkdown(userId: string, input: CreateAgentDocInput, then?: (doc: MadeDoc) => Promise<void>): Promise<MadeDoc> {
     const title = normalizeDocTitle(input.title);
     if (title.length > AGENT_TITLE_MAX) throw new ErrorResponse(400, `A title is at most ${AGENT_TITLE_MAX} characters`);
-    if (input.revise && !input.subjectId && !input.topicId) throw new ErrorResponse(400, 'revise needs a subjectId (the subject to revise it under) or a topicId');
-    // DOC_PAGES_PLAN §3.4 (D5): a page inside a lesson has no schedule of its own.
-    if (input.parentId && (input.subjectId || input.topicId || input.revise)) {
-        const lesson = await lessonOf(input.parentId, userId);
-        if (lesson) throw new ErrorResponse(400, `A page inside the lesson ${quoted(lesson.title)} is revised with it: leave out subject, topicId and revise.`);
-    }
-    const subject = input.subjectId
-        ? await prisma.subject.findFirst({ where: { id: input.subjectId, userId }, select: { id: true, name: true } })
+    // REVISION_SCHEDULE_PLAN §5.1: a new page inside a lesson revised on its own is filed under that lesson's subject.
+    const lessonOver = input.parentId && input.revise && !input.subjectId && !input.topicId ? await lessonOf(input.parentId, userId) : null;
+    const subjectId = input.subjectId ?? lessonOver?.subjectId;
+    if (input.revise && !subjectId && !input.topicId) throw new ErrorResponse(400, 'revise needs a subjectId (the subject to revise it under) or a topicId');
+    const subject = subjectId
+        ? await prisma.subject.findFirst({ where: { id: subjectId, userId }, select: { id: true, name: true } })
         : null;
-    if (input.subjectId && !subject) throw new ErrorResponse(404, 'Subject not found');
+    if (subjectId && !subject) throw new ErrorResponse(404, 'Subject not found');
     if (input.topicId) {
         // Refuse a wrong topic before anything is made (attachDocToTopic checks again under a lock).
         const topic = await prisma.topic.findFirst({ where: { id: input.topicId, userId, isArchived: false }, select: { docId: true, subjectId: true } });
