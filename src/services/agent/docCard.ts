@@ -165,14 +165,15 @@ export async function readRevisionCard(userId: string, docId: string, now: Date 
 
     const topic = await prisma.topic.findFirst({
         where: { userId, docId },
-        select: { id: true, revisions: { orderBy: { cycleNumber: 'asc' }, select: { id: true, cycleNumber: true, scheduledFor: true, status: true } } },
+        select: { id: true, revisions: { orderBy: { cycleNumber: 'asc' }, select: { id: true, cycleNumber: true, scheduledFor: true, status: true, cycles: true } } },
     });
-    let review: { revisionId: string; cycle: number; of: number; scheduledFor: string; due: boolean } | null = null;
+    // REVISION_SCHEDULE_PLAN R7: `of` is the schedule's number of reviews; null on a repeating schedule.
+    let review: { revisionId: string; cycle: number; of: number | null; scheduledFor: string; due: boolean } | null = null;
     const next = topic?.revisions.find((r) => r.status === 'pending');
     if (topic && next) {
         const { today } = await loadLearningContext(userId, now);
         const day = fromDbDay(next.scheduledFor);
-        review = { revisionId: next.id, cycle: next.cycleNumber, of: topic.revisions.length, scheduledFor: day, due: day <= today };
+        review = { revisionId: next.id, cycle: next.cycleNumber, of: next.cycles, scheduledFor: day, due: day <= today };
     }
     return { docId, title: doc.title, heading: card.heading, state: card.state, topicId: topic?.id ?? null, review };
 }

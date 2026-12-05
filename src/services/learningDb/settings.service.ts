@@ -1,10 +1,10 @@
 // Learning settings (LEARNING_SPEC §2 #3 + LOOP_V2_SPEC §1): GET / PATCH /api/learning/settings.
 // lastNudgeDay and lastSeenDay are system state (the nudge cron and ensure-today write them): they
 // are returned but never set through PATCH.
-import type { NewFolders, RoutineMode } from '@prisma/client';
+import { Prisma, type NewFolders, type RoutineMode } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { poke } from '../scheduler/scheduler';
-import { isValidTimeZone, minutesToTime, resolveTimeZone, timeToMinutes, today as todayIn, type DayString } from '../learning';
+import { isValidTimeZone, minutesToTime, parseDefault, resolveTimeZone, storedRule, timeToMinutes, today as todayIn, type DayString } from '../learning';
 import { LearningError } from '../learning/errors';
 import { serializeLearningSettings, type LearningSettingsJson } from '../../db/serializers/learning';
 import { lockLearningContext, toDbDay } from './common';
@@ -25,6 +25,7 @@ const settingsSelect = {
     progressIncludesBuilding: true,
     newFolders: true,
     pocketForAgents: true,
+    revisionSchedule: true,
 } as const;
 
 export async function getLearningSettings(userId: string): Promise<LearningSettingsJson> {
@@ -51,6 +52,8 @@ export interface LearningSettingsInput {
     newFolders?: NewFolders | undefined;
     /** TOOL_ACCESS_PLAN §4.7: chats may read and change their pocket notes (the app only: agents may not change it). */
     pocketForAgents?: boolean | undefined;
+    /** REVISION_SCHEDULE_PLAN R9: the default schedule (spaced or repeating); null = 1, 3, 7, 21. */
+    revisionSchedule?: unknown;
 }
 
 /**
@@ -63,6 +66,7 @@ export async function updateLearningSettings(userId: string, input: LearningSett
     }
     const row = await prisma.$transaction(async (tx) => {
         const before = await lockLearningContext(tx, userId, now);
+        const rule = input.revisionSchedule === undefined || input.revisionSchedule === null ? null : storedRule(parseDefault(input.revisionSchedule, before.today));
         const updated = await tx.user.update({
             where: { id: userId },
             data: {
@@ -78,6 +82,7 @@ export async function updateLearningSettings(userId: string, input: LearningSett
                 ...(input.progressIncludesBuilding !== undefined ? { progressIncludesBuilding: input.progressIncludesBuilding } : {}),
                 ...(input.newFolders !== undefined ? { newFolders: input.newFolders } : {}),
                 ...(input.pocketForAgents !== undefined ? { pocketForAgents: input.pocketForAgents } : {}),
+                ...(input.revisionSchedule !== undefined ? { revisionSchedule: rule ? (rule as unknown as Prisma.InputJsonValue) : Prisma.DbNull } : {}),
             },
             select: settingsSelect,
         });

@@ -52,7 +52,7 @@ import {
 import { focusForToday } from './focus.service';
 import { goalInclude, todayGoalsJson } from './goals.service';
 import { computePlan, hasRevisionHistory, needsHistoryCheck, planRevisionWhere, serializePlanItem, toPlanRow, type PlanRow } from './plan.service';
-import { itemSource, revisionItemInclude, type RevisionWithItem } from './revisions.service';
+import { comingExtras, itemSource, revisionItemInclude, type RevisionWithItem } from './revisions.service';
 import { needsEnsure } from './rollover.service';
 import { loadNextUpRows, nextUpOf } from './path.service';
 import { sessionDays } from './sessions.service';
@@ -107,7 +107,7 @@ export async function getToday(userId: string, now: Date = new Date()) {
         // Topic progress: every topic with its chain's (cycle, status).
         prisma.topic.findMany({
             where: { userId },
-            select: { id: true, revisions: { select: { cycleNumber: true, status: true } } },
+            select: { id: true, revisions: { select: { cycleNumber: true, status: true, cycles: true } } },
         }),
         // Routine only: slots from 30 days back through today (triage, adherence, today's schedule).
         routine
@@ -174,7 +174,9 @@ export async function getToday(userId: string, now: Date = new Date()) {
     const buckets = buildRevisionBuckets(planRows, today, tz);
     const doneRows = buckets.doneToday.map((r) => r.row);
     const laterDone = await laterDoneKeys(doneRows);
-    const item = (r: PlanRow, extras = {}) => serializeRevisionItem(r.row, itemSource(r.row), extras);
+    // REVISION_SCHEDULE_PLAN §4.4: when each comes back if done today, and a page's lesson.
+    const coming = await comingExtras(revisionRows, today);
+    const item = (r: PlanRow, extras = {}) => serializeRevisionItem(r.row, itemSource(r.row), { ...coming.get(r.row.id), ...extras });
     const revisions = {
         totalDue: buckets.totalDue,
         dueToday: buckets.dueTodayBySubject.flatMap((g) => g.revisions).map((r) => item(r)),
@@ -189,14 +191,14 @@ export async function getToday(userId: string, now: Date = new Date()) {
         mode: computed.mode,
         budgetMin: computed.result.budgetMin,
         estMinutes: computed.result.estMinutes,
-        planned: computed.result.planned.map((r) => serializePlanItem(r, today)),
+        planned: computed.result.planned.map((r) => serializePlanItem(r, today, coming.get(r.row.id) ?? {})),
         waitingCount: computed.result.waitingCount,
         doneToday: computed.doneToday.map((r) => serializePlanItem(r, today, { canUndo: !laterDone.has(r.row.id) })),
     };
 
     // ── Stats ──
     const progress = revisionProgress(
-        topicChains.map((t) => t.revisions.map((r) => ({ cycleNumber: r.cycleNumber, status: r.status }) as Revision))
+        topicChains.map((t) => t.revisions.map((r) => ({ cycleNumber: r.cycleNumber, status: r.status, cycles: r.cycles }) as Revision))
     );
     const global = globalStreakOf(user);
     const slots = slotRows.map(toEngineSlot);

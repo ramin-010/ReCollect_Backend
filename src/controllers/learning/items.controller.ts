@@ -72,6 +72,9 @@ const topicCreateSchema = z.object({
     subjectId: zId,
     tags: zTags.optional(),
     startRevisions: z.boolean().optional(),
+    // REVISION_SCHEDULE_PLAN §4.3: checked by the engine (400 BAD_SCHEDULE).
+    schedule: z.unknown().optional(),
+    pages: z.enum(['keep', 'join']).optional(),
 });
 const topicPatchSchema = z.object({
     subjectId: zId.optional(),
@@ -111,6 +114,7 @@ const captureCreateSchema = z.object({
     isPinned: z.boolean().optional(),
     attachments: z.array(zAttachment).max(20).optional(),
     revise: z.boolean().optional(),
+    schedule: z.unknown().optional(),
     // DOC_PAGES_PLAN D4: the page it is written on (with topicId, its lesson).
     docId: zId.optional(),
 });

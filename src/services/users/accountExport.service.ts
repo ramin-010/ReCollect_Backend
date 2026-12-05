@@ -38,6 +38,7 @@ export async function exportAccount(userId: string, now: Date = new Date()) {
             authProvider: true,
             timezone: true,
             dailyBudgetMin: true,
+            revisionSchedule: true,
             nudgeEmailEnabled: true,
             nudgeTime: true,
             agentProfile: true,

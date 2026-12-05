@@ -101,6 +101,9 @@ model User {
   // ── Daily loop v2 settings (LOOP_V2_SPEC §1) ──
   /// The size of Today in minutes (5–120).
   dailyBudgetMin           Int        @default(25)
+  /// REVISION_SCHEDULE_PLAN R9 (12-05): the schedule used when revising starts without one chosen (spaced or
+  /// repeating; never set dates). Null = 1, 3, 7, 21.
+  revisionSchedule         Json?
   /// 11-22 (the owner): their public LeetCode username; once a day their newly accepted problems are logged as practice.
   leetcodeUser             String?    @db.VarChar(40)
   /// When the LeetCode import last ran for them.
@@ -804,6 +807,8 @@ model Topic {
   isArchived   Boolean     @default(false)
   /// Imported topics only: Revise canvasData verbatim, for a later read-only canvas view. Never edited.
   legacyCanvas Json?
+  /// REVISION_SCHEDULE_PLAN §2 (12-05): the rule its coming reviews were made from. Null = 1, 3, 7, 21.
+  schedule     Json?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
@@ -849,6 +854,9 @@ model Capture {
   docId String?
   doc   Doc?    @relation(fields: [docId], references: [id], onDelete: SetNull)
 
+  /// REVISION_SCHEDULE_PLAN §2 (12-05): the rule its coming reviews were made from. Null = 1, 3, 7, 21.
+  schedule Json?
+
   revisions Revision[]
 
   @@index([userId, subjectId, createdAt(sort: Desc)])
@@ -866,10 +874,12 @@ model Revision {
   topic        Topic?         @relation(fields: [topicId], references: [id], onDelete: Cascade)
   captureId    String?
   capture      Capture?       @relation(fields: [captureId], references: [id], onDelete: Cascade)
-  /// 1..4
+  /// 1..cycles, or counting up without end on a repeating schedule.
   cycleNumber  Int
-  /// 1, 3, 7, 21
+  /// Spaced schedules: days from the start (1, 3, 7, 21 by default). 0 for a set date or a repeating review.
   intervalDays Int
+  /// REVISION_SCHEDULE_PLAN R7 (12-05): how many reviews the chain has, the same on every row. Null = repeating.
+  cycles       Int?           @default(4)
   scheduledFor DateTime       @db.Date
   completedAt  DateTime?
   status       RevisionStatus @default(pending)

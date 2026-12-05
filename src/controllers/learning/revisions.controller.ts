@@ -5,10 +5,14 @@ import { isTokenRequest, requireUser } from '../../middlwares/auth';
 import { getToday } from '../../services/learningDb/today.service';
 import { ensureTodayForUser } from '../../services/learningDb/rollover.service';
 import {
+    changeItemSchedule,
     completeRevisionForUser,
     rescheduleRevisionForUser,
+    restoreItemRevisions,
     startItemRevisions,
+    stopItemRevisions,
     uncompleteRevisionForUser,
+    type RevisionTarget,
 } from '../../services/learningDb/revisions.service';
 import { handler, ok, param, parse, zDay, zId } from './common';
 
@@ -28,12 +32,45 @@ export const ensureToday = handler(async (req, res) => {
     ok(res, { rolledOver, days });
 });
 
-const startSchema = z.union([z.object({ topicId: zId }).strict(), z.object({ captureId: zId }).strict()]);
+// REVISION_SCHEDULE_PLAN §4.3: `schedule` is checked by the engine (parseSchedule: 400 BAD_SCHEDULE with a sentence).
+const scheduleField = z.unknown().optional();
+const startSchema = z.union([
+    z.object({ topicId: zId, schedule: scheduleField, pages: z.enum(['keep', 'join']).optional() }).strict(),
+    z.object({ captureId: zId, schedule: scheduleField }).strict(),
+]);
+const targetOf = (body: { topicId: string } | { captureId: string }): RevisionTarget =>
+    'topicId' in body ? { topicId: body.topicId } : { captureId: body.captureId };
 
 /** #4 */
 export const start = handler(async (req, res) => {
     const body = parse(startSchema, req.body);
-    ok(res, await startItemRevisions(requireUser(req).id, 'topicId' in body ? { topicId: body.topicId } : { captureId: body.captureId }), 201);
+    ok(res, await startItemRevisions(requireUser(req).id, targetOf(body), new Date(), { schedule: body.schedule, ...('pages' in body && body.pages ? { pages: body.pages } : {}) }), 201);
+});
+
+const changeSchema = z.union([z.object({ topicId: zId, schedule: z.unknown() }).strict(), z.object({ captureId: zId, schedule: z.unknown() }).strict()]);
+
+/** PUT /api/revisions/schedule (R8): the coming reviews replaced by a new plan. */
+export const changeSchedule = handler(async (req, res) => {
+    const body = parse(changeSchema, req.body);
+    ok(res, await changeItemSchedule(requireUser(req).id, targetOf(body), body.schedule));
+});
+
+const targetSchema = z.union([z.object({ topicId: zId }).strict(), z.object({ captureId: zId }).strict()]);
+
+/** POST /api/revisions/stop (R8): the coming reviews go; done ones stay. */
+export const stop = handler(async (req, res) => {
+    ok(res, await stopItemRevisions(requireUser(req).id, targetOf(parse(targetSchema, req.body))));
+});
+
+const restoreSchema = z.union([
+    z.object({ topicId: zId, rows: z.array(z.unknown()).max(64) }).strict(),
+    z.object({ captureId: zId, rows: z.array(z.unknown()).max(64) }).strict(),
+]);
+
+/** POST /api/revisions/restore: the app's Undo after a stop or a join (the rows the stop answered). */
+export const restore = handler(async (req, res) => {
+    const body = parse(restoreSchema, req.body);
+    ok(res, await restoreItemRevisions(requireUser(req).id, targetOf(body), body.rows));
 });
 
 /** #5 */

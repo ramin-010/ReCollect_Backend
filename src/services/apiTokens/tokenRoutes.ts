@@ -94,6 +94,8 @@ export const TOKEN_ROUTES: readonly TokenRoute[] = [
     route('GET', '/api/topics/statuses', 'read'), // the library's status column: what is due, waiting, mastered
     route('POST', '/api/topics', 'learning:write'),
     route('POST', '/api/revisions/start', 'learning:write'),
+    route('PUT', '/api/revisions/schedule', 'learning:write'),
+    route('POST', '/api/revisions/stop', 'learning:write'),
     route('GET', '/api/goals', 'read'),
     route('POST', '/api/goals', 'learning:write'),
     route('PATCH', '/api/goals/:id', 'learning:write'),
@@ -237,6 +239,8 @@ export const LOGGED: Readonly<Record<string, AgentEditKind>> = {
     'POST /api/subjects': 'subject_create',
     'POST /api/topics': 'revision_schedule',
     'POST /api/revisions/start': 'revision_schedule',
+    'PUT /api/revisions/schedule': 'revision_schedule',
+    'POST /api/revisions/stop': 'revision_stop',
     'POST /api/goals': 'goal_create',
     'PATCH /api/goals/:id': 'goal_update',
     'POST /api/goals/:id/milestones': 'milestone_add',

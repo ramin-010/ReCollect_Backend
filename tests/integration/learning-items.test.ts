@@ -137,7 +137,7 @@ describe('topics', () => {
 
         const after = await api(user).get(`/api/topics/by-doc/${doc.id}`);
         expect(after.body.data.nextAction).toMatchObject({ kind: 'early', next: { cycleNumber: 1, scheduledFor: addDays(todayIn(IST), 1) } });
-        expect(Object.keys(after.body.data.nextAction.next).sort()).toEqual(['_id', 'completedAt', 'cycleNumber', 'intervalDays', 'scheduledFor', 'status']);
+        expect(Object.keys(after.body.data.nextAction.next).sort()).toEqual(['_id', 'completedAt', 'cycleNumber', 'cycles', 'intervalDays', 'scheduledFor', 'status']);
 
         // The doc title wins over the stored title.
         await prisma.doc.update({ where: { id: doc.id }, data: { title: 'Heaps & PQs' } });

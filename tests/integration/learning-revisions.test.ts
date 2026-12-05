@@ -46,7 +46,7 @@ describe('POST /api/revisions/start', () => {
             [3, 7, addDays(today, 7), 'pending'],
             [4, 21, addDays(today, 21), 'pending'],
         ]);
-        expect(Object.keys(res.body.data.chain[0]).sort()).toEqual(['_id', 'completedAt', 'cycleNumber', 'intervalDays', 'scheduledFor', 'status']);
+        expect(Object.keys(res.body.data.chain[0]).sort()).toEqual(['_id', 'completedAt', 'cycleNumber', 'cycles', 'intervalDays', 'scheduledFor', 'status']);
 
         const again = await api(user).post('/api/revisions/start', { topicId: topic.id });
         expect(again.status).toBe(409);

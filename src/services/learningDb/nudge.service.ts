@@ -70,7 +70,7 @@ export async function buildMorningNudge(userId: string, now: Date = new Date()):
         const c = r.row.capture;
         const title = t ? topicTitle(t, t.doc?.title) : c ? captureTitle(c) : 'Revision';
         const subjectName = t?.subject?.name ?? c?.subject?.name ?? 'General';
-        return { title, detail: `${subjectName} · cycle ${r.cycleNumber} · ${revisionMinutes(r)} min` };
+        return { title, detail: `${subjectName} · review ${r.cycleNumber} · ${revisionMinutes(r)} min` };
     });
 
     const goalLines = goals

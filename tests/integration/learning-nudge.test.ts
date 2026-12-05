@@ -66,14 +66,14 @@ describe('morning nudge', () => {
         expect(mail!.subject).toBe('Today: 3 revisions · ~21 min');
         expect(mail!.html).toContain("Today&#39;s plan");
         expect(mail!.html).toContain('Binary search');
-        expect(mail!.html).toContain('DSA · cycle 1 · 8 min');
+        expect(mail!.html).toContain('DSA · review 1 · 8 min');
         expect(mail!.html).toContain('&lt;b&gt;Heaps&lt;/b&gt; &amp; tries');
         expect(mail!.html).not.toContain('<b>Heaps</b>');
         expect(mail!.html).toContain('SDE role');
         expect(mail!.html).toContain('228 days left');
         expect(mail!.html).toContain('Open Kaaga');
         expect(mail!.html).toContain('href="http://localhost:3005"');
-        expect(mail!.text).toContain('- Binary search (DSA · cycle 1 · 8 min)');
+        expect(mail!.text).toContain('- Binary search (DSA · review 1 · 8 min)');
         expect(mail!.text).toContain('- SDE role: 228 days left');
         expect(mail!.text).toContain('Open Kaaga: http://localhost:3005');
         expect(dayStr((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).lastNudgeDay)).toBe(TODAY);

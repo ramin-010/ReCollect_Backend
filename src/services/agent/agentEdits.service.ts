@@ -15,6 +15,8 @@
 //   revision_schedule                 the scheduled revisions go (409 once one was done)
 //   subject_create                    the subject goes (409 once it holds topics or notes)
 // A row someone already deleted counts as undone. Each edit can be undone once.
+import { parseStoredRows, undoScheduleChange } from '../learningDb/revisions.service';
+import { ruleOf } from '../learning/revisionSchedule';
 import type { AgentEdit, AgentEditKind, GoalStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { undoPocketDelete, undoPocketUpdate } from './agentPocket.service';
@@ -460,6 +462,20 @@ async function recreateFocus(userId: string, row: UndoData): Promise<void> {
 }
 
 async function unscheduleRevisions(userId: string, data: UndoData): Promise<void> {
+    // REVISION_SCHEDULE_PLAN §4.3: a changed schedule goes back to the old one.
+    if (data['changed'] === true) {
+        const topicId = stringOrNull(data['topicId']);
+        const captureId = stringOrNull(data['captureId']);
+        const replaced = data['replaced'] as Record<string, unknown> | null;
+        if ((!topicId && !captureId) || !replaced || typeof replaced !== 'object') throw new ErrorResponse(409, "Can't undo: nothing was recorded");
+        await undoScheduleChange(userId, topicId ? { topicId } : { captureId: captureId! }, {
+            rows: parseStoredRows(replaced['rows']),
+            schedule: ruleOf(replaced['schedule']),
+            cycles: replaced['cycles'] === null ? null : typeof replaced['cycles'] === 'number' ? replaced['cycles'] : 4,
+            added: Array.isArray(replaced['added']) ? replaced['added'].filter((s): s is string => typeof s === 'string') : [],
+        });
+        return;
+    }
     const revisionIds = Array.isArray(data['revisionIds']) ? data['revisionIds'].filter((s): s is string => typeof s === 'string') : [];
     const topicId = stringOrNull(data['topicId']);
     const createdTopic = data['createdTopic'] === true && topicId !== null;

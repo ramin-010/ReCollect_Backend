@@ -85,7 +85,7 @@ export function computePlan(
 }
 
 /** A plan item: the RevisionItem shape plus `minutes` (and `daysLate` when overdue). */
-export function serializePlanItem(r: PlanRow, today: DayString, extras: { canUndo?: boolean } = {}) {
+export function serializePlanItem(r: PlanRow, today: DayString, extras: { canUndo?: boolean; thenDay?: string | null; inside?: string } = {}) {
     const late = r.status === 'pending' && r.scheduledFor < today;
     return serializeRevisionItem(r.row, itemSource(r.row), {
         ...(late ? { daysLate: daysLate(r.scheduledFor, today) } : {}),

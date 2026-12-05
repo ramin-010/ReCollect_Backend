@@ -3,6 +3,7 @@
 // Conventions: `_id` at the top level only (Json columns such as attachments pass through
 // untouched), `@db.Date` columns as 'YYYY-MM-DD' (dayFromUtcMidnight), instants as Dates (Express
 // writes ISO strings).
+import { describeSchedule, ruleOf } from '../../services/learning/revisionSchedule';
 import type {
     Capture,
     DailyScheduleSlot,
@@ -86,11 +87,15 @@ export function serializeTopic(t: Topic, docTitle: string | null | undefined) {
 
 // ─── Revisions ─────────────────────────────────────────────────────────
 
-/** One cycle of a chain: { _id, cycleNumber, intervalDays, scheduledFor, status, completedAt }. */
-export function serializeChainRevision(r: Pick<Revision, 'id' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'status' | 'completedAt'>) {
+/** REVISION_SCHEDULE_PLAN R7: a row's total (left out of a select it is the standard 4; null = repeating). */
+const cyclesOfRow = (r: Partial<Pick<Revision, 'cycles'>>): number | null => (r.cycles === undefined ? 4 : r.cycles);
+
+/** One cycle of a chain: { _id, cycleNumber, cycles, intervalDays, scheduledFor, status, completedAt }. */
+export function serializeChainRevision(r: Pick<Revision, 'id' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'status' | 'completedAt'> & Partial<Pick<Revision, 'cycles'>>) {
     return {
         _id: r.id,
         cycleNumber: r.cycleNumber,
+        cycles: cyclesOfRow(r),
         intervalDays: r.intervalDays,
         scheduledFor: dayFromUtcMidnight(r.scheduledFor),
         status: r.status,
@@ -128,6 +133,10 @@ export interface RevisionItemExtras {
     canUndo?: boolean;
     /** plan items only (loop v2): estimated minutes (cycle 1 = 8, otherwise 5) */
     minutes?: number;
+    /** REVISION_SCHEDULE_PLAN §4.4: pending items: the day it comes back if done today (null = the last review). */
+    thenDay?: string | null;
+    /** §4.4: a topic whose doc is a page: the title of the doc it sits in. */
+    inside?: string;
 }
 
 /**
@@ -136,13 +145,14 @@ export interface RevisionItemExtras {
  * A capture's `tags` is its category ([] without one).
  */
 export function serializeRevisionItem(
-    r: Pick<Revision, 'id' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'status' | 'completedAt'>,
+    r: Pick<Revision, 'id' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'status' | 'completedAt'> & Partial<Pick<Revision, 'cycles'>>,
     source: RevisionItemSource,
     extras: RevisionItemExtras = {}
 ) {
     const base = {
         _id: r.id,
         cycleNumber: r.cycleNumber,
+        cycles: cyclesOfRow(r),
         intervalDays: r.intervalDays,
         scheduledFor: dayFromUtcMidnight(r.scheduledFor),
         status: r.status,
@@ -150,6 +160,8 @@ export function serializeRevisionItem(
         ...(extras.daysLate !== undefined ? { daysLate: extras.daysLate } : {}),
         ...(extras.canUndo !== undefined ? { canUndo: extras.canUndo } : {}),
         ...(extras.minutes !== undefined ? { minutes: extras.minutes } : {}),
+        ...(extras.thenDay !== undefined ? { thenDay: extras.thenDay } : {}),
+        ...(extras.inside !== undefined ? { inside: extras.inside } : {}),
     };
     if (source.topic) {
         const t = source.topic;
@@ -290,8 +302,13 @@ export function serializeLearningSettings(u: {
     progressIncludesBuilding?: boolean;
     newFolders?: NewFolders;
     pocketForAgents?: boolean;
+    revisionSchedule?: unknown;
 }) {
+    const schedule = ruleOf(u.revisionSchedule ?? null);
     return {
+        /** REVISION_SCHEDULE_PLAN R9: the schedule used when none is chosen, and its words. */
+        revisionSchedule: schedule,
+        revisionScheduleText: describeSchedule(schedule),
         /** TOOL_ACCESS_PLAN §4.7: chats may read and change their pocket notes (off by default; the app only). */
         pocketForAgents: u.pocketForAgents === true,
         agentProfile: u.agentProfile ?? null,

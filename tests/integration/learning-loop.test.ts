@@ -85,6 +85,9 @@ describe('GET / PATCH /api/learning/settings', () => {
             // EASY_SETUP_PLAN: a new folder asks once.
             newFolders: 'ask',
             pocketForAgents: false,
+            // REVISION_SCHEDULE_PLAN R9: the default schedule.
+            revisionSchedule: { kind: 'spaced', days: [1, 3, 7, 21] },
+            revisionScheduleText: '1, 3, 7 and 21 days',
         });
     });
 

@@ -37,6 +37,8 @@ const settingsSchema = z.object({
     newFolders: z.enum(NEW_FOLDERS).optional(),
     /** TOOL_ACCESS_PLAN §4.7: chats may read and change their pocket notes (agents may not change it: AGENT_SETTINGS). */
     pocketForAgents: z.boolean().optional(),
+    /** REVISION_SCHEDULE_PLAN R9: checked by the engine (400 BAD_SCHEDULE); null = 1, 3, 7, 21. */
+    revisionSchedule: z.unknown().optional(),
 });
 
 export const getSettingsHandler = handler(async (req, res) => {

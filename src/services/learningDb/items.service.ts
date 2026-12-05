@@ -1,5 +1,6 @@
 // Subjects, topics, captures and quick notes (LEARNING_SPEC §2 #8–20, #22–24). Owner only:
 // every query is scoped by the logged-in user, and another user's id is a 404 `Not found`.
+import { describeSchedule, isRepeating, ruleOf } from '../learning/revisionSchedule';
 import { Prisma } from '@prisma/client';
 import type { CaptureType, QuickNoteCategory } from '@prisma/client';
 import { prisma } from '../../db/prisma';
@@ -20,7 +21,7 @@ import {
     type ChainRevisionJson,
 } from '../../db/serializers/learning';
 import { loadLearningContext, toEngineRevision } from './common';
-import { createRevisionChain, loadChain, rethrowAlreadyStarted } from './revisions.service';
+import { createRevisionChain, loadChain, rethrowAlreadyStarted, scheduleFrom } from './revisions.service';
 import { deleteStoredFiles } from './uploads.service';
 
 /** Revise's default subject colour. */
@@ -141,7 +142,9 @@ export async function topicByDoc(userId: string, docId: string, now: Date = new 
         action.kind === 'start' || action.kind === 'completed'
             ? action
             : { ...action, next: serializeChainRevision(byId.get(action.next.id)!) };
-    return { topic: serializeTopic(topic, doc.title), chain: serializeChain(rows), nextAction, hasCard, lesson: null };
+    // REVISION_SCHEDULE_PLAN §4.4: the rule its reviews follow, and its words.
+    const schedule = ruleOf(topic.schedule);
+    return { topic: serializeTopic(topic, doc.title), chain: serializeChain(rows), nextAction, hasCard, lesson: null, schedule, scheduleText: describeSchedule(schedule) };
 }
 
 /**
@@ -152,7 +155,7 @@ export async function topicStatuses(userId: string, now: Date = new Date()) {
     const ctx = await loadLearningContext(userId, now);
     const topics = await prisma.topic.findMany({
         where: { userId, isArchived: false },
-        select: { id: true, docId: true, subjectId: true, title: true },
+        select: { id: true, docId: true, subjectId: true, title: true, schedule: true },
     });
     if (topics.length === 0) return [];
     const rows = await prisma.revision.findMany({
@@ -180,6 +183,9 @@ export async function topicStatuses(userId: string, now: Date = new Date()) {
             next: next ? serializeChainRevision(next) : null,
             done: chain.filter((r) => r.status === 'done').length,
             total: chain.length,
+            // REVISION_SCHEDULE_PLAN §4.4: state keeps its five values (older clients); these say the rest.
+            repeats: isRepeating(ruleOf(t.schedule)),
+            stopped: action.kind === 'completed' && action.stopped,
         };
     });
 }
@@ -189,6 +195,10 @@ export interface CreateTopicInput {
     subjectId: string;
     tags?: string[] | undefined;
     startRevisions?: boolean | undefined;
+    /** REVISION_SCHEDULE_PLAN §4.3: the schedule to start with (else the user's default). */
+    schedule?: unknown;
+    /** §5.3: pages inside with their own coming reviews: keep them (default) or revise them with this doc. */
+    pages?: 'keep' | 'join' | undefined;
 }
 
 const normalizeTags = (tags: readonly string[]): string[] => [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
@@ -211,7 +221,7 @@ export async function createTopic(userId: string, input: CreateTopicInput, now: 
                 data: { userId, subjectId: input.subjectId, docId: input.docId, title: doc.title, tags: normalizeTags(input.tags ?? []) },
                 select: { id: true },
             });
-            if (input.startRevisions !== false) await createRevisionChain(tx, userId, { topicId: topic.id }, ctx.today);
+            if (input.startRevisions !== false) await createRevisionChain(tx, userId, { topicId: topic.id }, ctx.today, scheduleFrom(input.schedule, ctx.today));
             await tx.subject.update({ where: { id: input.subjectId }, data: { lastActiveAt: now }, select: { id: true } });
             return topic.id;
         });
@@ -347,6 +357,8 @@ export interface CreateCaptureInput {
     isPinned?: boolean | undefined;
     attachments?: AttachmentJson[] | undefined;
     revise?: boolean | undefined;
+    /** REVISION_SCHEDULE_PLAN §4.3: with revise, the schedule (else the user's default). */
+    schedule?: unknown;
     /** DOC_PAGES_PLAN D4: the page it is written on; kept only when that page is revised with the note's lesson (topicId). */
     docId?: string | undefined;
 }
@@ -394,7 +406,7 @@ export async function createCapture(userId: string, input: CreateCaptureInput, n
                 },
                 select: { id: true },
             });
-            if (input.revise) await createRevisionChain(tx, userId, { captureId: created.id }, ctx.today);
+            if (input.revise) await createRevisionChain(tx, userId, { captureId: created.id }, ctx.today, scheduleFrom(input.schedule, ctx.today));
             return created.id;
         });
     } catch (err) {

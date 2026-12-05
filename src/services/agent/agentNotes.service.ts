@@ -351,6 +351,8 @@ export async function undoNoteEdit(userId: string, id: string, note: Json): Prom
                 attachments: (Array.isArray(b['attachments']) ? b['attachments'] : []) as Prisma.InputJsonValue,
                 createdBy: b['createdBy'] === 'agent' ? 'agent' : 'user',
                 agentName: str(b['agentName']),
+                // REVISION_SCHEDULE_PLAN §2: the rule its reviews follow comes back with it.
+                ...(b['schedule'] && typeof b['schedule'] === 'object' ? { schedule: b['schedule'] as Prisma.InputJsonValue } : {}),
                 ...createdAtOf(b['createdAt']),
             },
             select: { id: true },
@@ -364,6 +366,7 @@ export async function undoNoteEdit(userId: string, id: string, note: Json): Prom
                     captureId: id,
                     cycleNumber: r['cycleNumber'] as number,
                     intervalDays: typeof r['intervalDays'] === 'number' ? r['intervalDays'] : 1,
+                    cycles: r['cycles'] === null ? null : typeof r['cycles'] === 'number' ? r['cycles'] : 4,
                     scheduledFor: new Date(r['scheduledFor'] as string),
                     completedAt: date(r['completedAt']) ?? null,
                     status: (r['status'] === 'done' || r['status'] === 'missed' ? r['status'] : 'pending') as Revision['status'],

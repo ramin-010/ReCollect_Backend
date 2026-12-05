@@ -46,6 +46,10 @@ router.patch('/learning/settings', auth, idempotency, agentLog.logSettingsUpdate
 
 // #4–7 Revisions
 router.post('/revisions/start', auth, idempotency, agentLog.logRevisionStart, rev.start);
+// REVISION_SCHEDULE_PLAN §4.3: change, stop and put back a schedule.
+router.put('/revisions/schedule', auth, idempotency, agentLog.logScheduleChange, rev.changeSchedule);
+router.post('/revisions/stop', auth, idempotency, agentLog.logRevisionStopApp, rev.stop);
+router.post('/revisions/restore', auth, rev.restore);
 router.post('/revisions/:id/complete', auth, idempotency, agentLog.logRevisionComplete, rev.complete);
 router.post('/revisions/:id/uncomplete', auth, rev.uncomplete);
 router.post('/revisions/:id/reschedule', auth, idempotency, agentLog.logRevisionReschedule, rev.reschedule);

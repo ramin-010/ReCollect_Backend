@@ -13,7 +13,7 @@ import type { Prisma, SessionKind } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { LearningHttpError } from '../learning/http';
 import { fromDbDay, toDbDay } from '../learningDb/common';
-import { completeRevisionForUser, uncompleteRevisionForUser } from '../learningDb/revisions.service';
+import { completeRevisionForUser, restoreItemRevisions, stopItemRevisions, uncompleteRevisionForUser } from '../learningDb/revisions.service';
 import { deleteSession, updateSession } from '../learningDb/sessions.service';
 import { isValidDay, type DayString } from '../learning/time';
 import { requestAction } from '../actions/actions.service';
@@ -183,37 +183,29 @@ export async function runTopicRemoval(userId: string, id: string): Promise<strin
 export async function stopRevisionForAgent(actor: AgentActor, docId: string) {
     const topic = await prisma.topic.findFirst({ where: { docId, userId: actor.userId }, select: { id: true, title: true, doc: { select: { title: true } } } });
     if (!topic) throw new LearningHttpError(404, 'NOT_ON_REVISION', 'That doc is not on revision (list_due or get_path shows the ones that are).');
-    const pending = await prisma.revision.findMany({ where: { topicId: topic.id, userId: actor.userId, status: 'pending' }, orderBy: { cycleNumber: 'asc' } });
-    if (!pending.length) throw new LearningHttpError(409, 'NOTHING_COMING', 'No reviews are coming for that doc: nothing to stop.');
     const title = topic.doc?.title || topic.title;
-    const done = await prisma.revision.count({ where: { topicId: topic.id, userId: actor.userId, status: 'done' } });
-    const rows = pending.map((r) => ({ id: r.id, cycleNumber: r.cycleNumber, intervalDays: r.intervalDays, scheduledFor: fromDbDay(r.scheduledFor), createdAt: r.createdAt.toISOString() }));
-    const editId = await prisma.$transaction(async (tx) => {
-        await tx.revision.deleteMany({ where: { id: { in: pending.map((r) => r.id) }, userId: actor.userId, status: 'pending' } });
-        return recordAgentEdit(actor, { kind: 'revision_stop', summary: `Stopped revising ${quoted(title, 60)} (${plural(pending.length, 'coming review')} removed)`, entityId: topic.id, docId, undoData: { topicId: topic.id, rows } }, tx);
+    // REVISION_SCHEDULE_PLAN §4.1: the app's stop, so a schedule's rows come back with their totals.
+    const { editId, removed, kept } = await prisma.$transaction(async (tx) => {
+        const stopped = await stopItemRevisions(actor.userId, { topicId: topic.id }, tx);
+        const editId = await recordAgentEdit(
+            actor,
+            { kind: 'revision_stop', summary: `Stopped revising ${quoted(title, 60)} (${plural(stopped.removed, 'coming review')} removed)`, entityId: topic.id, docId, undoData: { topicId: topic.id, rows: stopped.rows as unknown as Prisma.InputJsonValue } },
+            tx
+        );
+        return { editId, removed: stopped.removed, kept: stopped.kept };
     });
-    return { docId, title, removed: pending.length, kept: done, editId };
+    return { docId, title, removed, kept, editId };
 }
 
 export async function undoRevisionStop(userId: string, data: Json): Promise<void> {
     const topicId = typeof data['topicId'] === 'string' ? data['topicId'] : null;
-    if (!topicId || !(await prisma.topic.findFirst({ where: { id: topicId, userId }, select: { id: true } }))) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the topic is gone");
-    const rows = (Array.isArray(data['rows']) ? data['rows'] : []) as Array<{ id?: unknown; cycleNumber?: unknown; intervalDays?: unknown; scheduledFor?: unknown; createdAt?: unknown }>;
-    const taken = new Set((await prisma.revision.findMany({ where: { topicId }, select: { cycleNumber: true } })).map((r) => r.cycleNumber));
-    const back = rows.filter((r) => typeof r.id === 'string' && typeof r.cycleNumber === 'number' && !taken.has(r.cycleNumber) && typeof r.scheduledFor === 'string' && isValidDay(r.scheduledFor));
-    if (rows.length && !back.length) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: it was put on revision again since");
-    await prisma.revision.createMany({
-        data: back.map((r) => ({
-            id: r.id as string,
-            userId,
-            topicId,
-            cycleNumber: r.cycleNumber as number,
-            intervalDays: typeof r.intervalDays === 'number' ? r.intervalDays : 1,
-            scheduledFor: toDbDay(r.scheduledFor as DayString),
-            ...(typeof r.createdAt === 'string' ? { createdAt: new Date(r.createdAt) } : {}),
-        })),
-        skipDuplicates: true,
-    });
+    const captureId = typeof data['captureId'] === 'string' ? data['captureId'] : null;
+    if (!topicId && !captureId) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: nothing was recorded");
+    const owned = topicId
+        ? await prisma.topic.findFirst({ where: { id: topicId, userId }, select: { id: true } })
+        : await prisma.capture.findFirst({ where: { id: captureId!, userId }, select: { id: true } });
+    if (!owned) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: it is gone");
+    await restoreItemRevisions(userId, topicId ? { topicId } : { captureId: captureId! }, data['rows']);
 }
 
 /** "I ticked that by mistake": a review back to not done (the app's own uncomplete); Undo marks it done again. */

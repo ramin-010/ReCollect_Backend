@@ -121,6 +121,40 @@ export const logRevisionStart = agentEdit<{ existing: string[]; title: string; d
     },
 });
 
+/** Who a schedule request is about, and what the log line calls it. */
+async function scheduleItemOf(req: Request, actor: AgentActor): Promise<{ topicId: string | null; captureId: string | null; title: string; docId: string | null }> {
+    const topicId = typeof req.body?.topicId === 'string' ? req.body.topicId : null;
+    const captureId = typeof req.body?.captureId === 'string' ? req.body.captureId : null;
+    if (topicId) {
+        const t = await prisma.topic.findFirst({ where: { id: topicId, userId: actor.userId }, select: { title: true, docId: true, doc: { select: { title: true } } } });
+        return { topicId, captureId: null, title: t?.doc?.title ?? t?.title ?? 'a topic', docId: t?.docId ?? null };
+    }
+    const c = captureId ? await prisma.capture.findFirst({ where: { id: captureId, userId: actor.userId }, select: { title: true, content: true } }) : null;
+    return { topicId: null, captureId, title: c?.title || c?.content?.slice(0, 50) || 'a note', docId: null };
+}
+
+/** PUT /api/revisions/schedule (REVISION_SCHEDULE_PLAN §4.3): Undo puts the old coming reviews and rule back. */
+export const logScheduleChange = agentEdit('revision_schedule', {
+    before: scheduleItemOf,
+    after: ({ before, data }) => ({
+        summary: `Changed the revision schedule of ${quoted(before.title)}`,
+        entityId: before.topicId ?? before.captureId,
+        docId: before.docId,
+        undoData: { changed: true, topicId: before.topicId, captureId: before.captureId, replaced: data.replaced ?? null },
+    }),
+});
+
+/** POST /api/revisions/stop: Undo puts the removed reviews back. */
+export const logRevisionStopApp = agentEdit('revision_stop', {
+    before: scheduleItemOf,
+    after: ({ before, data }) => ({
+        summary: `Stopped revising ${quoted(before.title, 60)} (${plural(Number(data.removed ?? 0), 'coming review')} removed)`,
+        entityId: before.topicId ?? before.captureId,
+        docId: before.docId,
+        undoData: { topicId: before.topicId, captureId: before.captureId, rows: data.rows ?? [] },
+    }),
+});
+
 // ─── Goals and milestones ──────────────────────────────────────────────
 
 /** POST /api/goals: the goal and its milestones are marked as the agent's. */

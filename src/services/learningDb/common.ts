@@ -43,6 +43,7 @@ export const learningUserSelect = {
     learningRolledOverDay: true,
     // Daily loop v2 (LOOP_V2_SPEC §1)
     dailyBudgetMin: true,
+    revisionSchedule: true,
     routineEnabled: true,
     busyUntil: true,
     nudgeEmailEnabled: true,
@@ -160,8 +161,12 @@ export const sameStreak = (a: StreakState, b: StreakState): boolean =>
 
 // ─── Revisions ─────────────────────────────────────────────────────────
 
-export function toEngineRevision(r: Pick<RevisionRow, 'id' | 'topicId' | 'captureId' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'completedAt' | 'status'>): Revision {
+export function toEngineRevision(
+    r: Pick<RevisionRow, 'id' | 'topicId' | 'captureId' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'completedAt' | 'status'> & Partial<Pick<RevisionRow, 'cycles'>>
+): Revision {
     return {
+        // REVISION_SCHEDULE_PLAN R7: left out of a select, it reads as the standard 4.
+        ...(r.cycles !== undefined ? { cycles: r.cycles } : {}),
         id: r.id,
         topicId: r.topicId,
         captureId: r.captureId,
@@ -185,11 +190,16 @@ export function parseUndo(value: Prisma.JsonValue | null | undefined): Completio
         if (typeof x.revisionId !== 'string' || !isValidDay(x.from) || !isValidDay(x.to)) return null;
         shifts.push({ revisionId: x.revisionId, from: x.from, to: x.to });
     }
-    return { revisionId: v.revisionId, completedDay: v.completedDay, shifts };
+    return { revisionId: v.revisionId, completedDay: v.completedDay, shifts, ...(typeof v.spawned === 'string' ? { spawned: v.spawned } : {}) };
 }
 
 export function undoJson(undo: CompletionUndo): Prisma.InputJsonValue {
-    return { revisionId: undo.revisionId, completedDay: undo.completedDay, shifts: undo.shifts.map((s) => ({ ...s })) };
+    return {
+        revisionId: undo.revisionId,
+        completedDay: undo.completedDay,
+        shifts: undo.shifts.map((s) => ({ ...s })),
+        ...(undo.spawned ? { spawned: undo.spawned } : {}),
+    };
 }
 
 // ─── Schedule ──────────────────────────────────────────────────────────
