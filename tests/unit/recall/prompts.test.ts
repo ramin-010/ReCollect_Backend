@@ -176,3 +176,17 @@ describe('the system prompts', () => {
         for (const prompt of [QUESTIONS_SYSTEM_PROMPT, GRADE_SYSTEM_PROMPT]) expect(prompt).not.toMatch(/\d{4}-\d{2}-\d{2}|\$\{/);
     });
 });
+
+// REVISION_SCHEDULE_PLAN §4.5: the review count follows the schedule.
+describe('questionsTask with a chosen schedule', () => {
+    it('names the schedule’s count, the deepest level from review 4, and a repeating schedule', () => {
+        expect(questionsTask(5, [], [], 6)).toContain('This is review 5 of 6 of these notes.');
+        expect(questionsTask(5, [], [], 6)).toContain('Ask at the deepest level.');
+        expect(questionsTask(2, [], [], 2)).toContain('review 2 of 2');
+        expect(questionsTask(2, [], [], 2)).not.toContain('deepest');
+        expect(questionsTask(7, [], [], null)).toContain('This is review 7 of these notes; they come back on a repeating schedule.');
+        expect(questionsRequest({ model: 'm', material: { kind: 'doc', title: 'T', body: 'x', url: null, docId: null }, cycleNumber: 5, cycles: 6, earlier: [] }).messages[0]!.content).toEqual(
+            expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('review 5 of 6') })])
+        );
+    });
+});

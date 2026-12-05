@@ -49,11 +49,12 @@ Set \`kind\` on each question:
 
 Mix the kinds. When the notes are about a coding problem (an approach, its complexity, code), include one pattern, one complexity and one edge question if the notes cover them. A question about code asks what the code does or why, never to write it out.
 
-Each review digs deeper than the one before. The request gives the review number, 1 to 4; the reviews come about 1, 3, 7 and 21 days after the learner wrote the notes.
+Each review digs deeper than the one before. The request gives the review number and, when the schedule has an end, how many reviews there are.
 - Review 1: the core ideas, mostly recall and explain.
 - Review 2: add apply; come at the core ideas from a new angle.
 - Review 3: mostly apply, explain and edge.
 - Review 4: the hardest questions the notes support: new situations, edge cases, comparisons and trade-offs.
+- Review 5 and on: stay at that deepest level and vary what you ask.
 When the request lists questions from earlier reviews, don't repeat them. Ask again, in new words or from a new angle, about the ideas the learner got weak or partial or didn't answer; leave the ideas they got strong alone unless the notes have nothing else worth asking.
 
 For each question, also write:
@@ -138,9 +139,21 @@ const MAX_WEAK_SPOTS = 5;
  * The question-writing request: the review number, the earlier questions with their grades, and
  * the topic's open weak spots (asked about first, each question naming the one it covers).
  */
-export function questionsTask(cycleNumber: number, earlier: readonly EarlierQuestion[], weakSpots: readonly WeakSpotRef[] = []): string {
-    const review = Math.min(Math.max(Math.trunc(cycleNumber) || 1, 1), REVISION_CYCLES);
-    const lines = [`This is review ${review} of ${REVISION_CYCLES} of these notes.`];
+export function questionsTask(
+    cycleNumber: number,
+    earlier: readonly EarlierQuestion[],
+    weakSpots: readonly WeakSpotRef[] = [],
+    /** REVISION_SCHEDULE_PLAN §4.5: the schedule's number of reviews; null = repeating; left out = the standard 4. */
+    cycles: number | null = REVISION_CYCLES
+): string {
+    const n = Math.max(Math.trunc(cycleNumber) || 1, 1);
+    const review = cycles === null ? n : Math.min(n, Math.max(cycles, 1));
+    const lines = [
+        cycles === null
+            ? `This is review ${review} of these notes; they come back on a repeating schedule.`
+            : `This is review ${review} of ${Math.max(cycles, 1)} of these notes.`,
+    ];
+    if (review >= 4) lines.push('Ask at the deepest level.');
     const listed = earlier.slice(0, MAX_EARLIER);
     if (listed.length > 0) {
         lines.push('', 'Questions from earlier reviews, newest first, with how the learner did:');
@@ -183,6 +196,8 @@ export function questionsRequest(input: {
     model: string;
     material: RecallMaterial;
     cycleNumber: number;
+    /** REVISION_SCHEDULE_PLAN §4.5: the review count (null = repeating; left out = 4). */
+    cycles?: number | null;
     earlier: readonly EarlierQuestion[];
     weakSpots?: readonly WeakSpotRef[];
 }): CreateParams {
@@ -197,7 +212,7 @@ export function questionsRequest(input: {
                 role: 'user',
                 content: [
                     { type: 'text', text: docBlock(input.material), cache_control: EPHEMERAL },
-                    { type: 'text', text: questionsTask(input.cycleNumber, input.earlier, input.weakSpots ?? []) },
+                    { type: 'text', text: questionsTask(input.cycleNumber, input.earlier, input.weakSpots ?? [], input.cycles === undefined ? REVISION_CYCLES : input.cycles) },
                 ],
             },
         ],

@@ -67,7 +67,7 @@ export async function startRecall(userId: string, revisionId: string, now: Date 
 
     const earlier = await earlierQuestions(rev, live?.id);
     const weakSpots = rev.topicId ? (await openWeakSpotsOf(userId, [rev.topicId])).get(rev.topicId) ?? [] : [];
-    const request = questionsRequest({ model: aiModel(), material, cycleNumber: rev.cycleNumber, earlier, weakSpots });
+    const request = questionsRequest({ model: aiModel(), material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots });
     const message = await callClaude(userId, withRefusalFallbacks(request), 'recall questions');
     await recordAiUsage(userId, 'recall_questions', message);
     let questions: RecallQuestion[];

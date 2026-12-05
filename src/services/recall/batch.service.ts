@@ -85,7 +85,7 @@ export async function planNightlyRecall(now: Date = new Date()): Promise<Planned
                 revisionId: rev.id,
                 cycleNumber: rev.cycleNumber,
                 docId: material.docId,
-                request: { custom_id: rev.id, params: questionsRequest({ model, material, cycleNumber: rev.cycleNumber, earlier, weakSpots }) },
+                request: { custom_id: rev.id, params: questionsRequest({ model, material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots }) },
             });
             count += 1;
         }

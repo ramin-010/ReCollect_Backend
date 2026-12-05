@@ -1475,7 +1475,7 @@ model RecallSet {
   /// the doc is deleted (the set and its attempts stay).
   docId       String?
   doc         Doc?            @relation(fields: [docId], references: [id], onDelete: SetNull)
-  /// The revision's cycle when the set was written (1..4).
+  /// The revision's cycle when the set was written.
   cycleNumber Int
   /// [{ id, kind, prompt, answerKey, sourceQuote }]. answerKey never goes to the client; the
   /// sourceQuote only as the quote of a self-marked answer.
