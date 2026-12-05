@@ -20,7 +20,7 @@ import {
     type PlanTodayResult,
     type RevisionWithSubject,
 } from '../learning';
-import { serializeRevisionItem } from '../../db/serializers/learning';
+import { serializeRevisionItem, type RevisionItemExtras } from '../../db/serializers/learning';
 import { dayRange, fromDbDay, fromDbDayOrNull, lockLearningContext, toDbDay, toEngineRevision, type LearningContext, type LearningUserRow } from './common';
 import { itemSource, type RevisionWithItem } from './revisions.service';
 import { itemSubjects } from './rollover.service';
@@ -85,7 +85,7 @@ export function computePlan(
 }
 
 /** A plan item: the RevisionItem shape plus `minutes` (and `daysLate` when overdue). */
-export function serializePlanItem(r: PlanRow, today: DayString, extras: { canUndo?: boolean; thenDay?: string | null; inside?: string } = {}) {
+export function serializePlanItem(r: PlanRow, today: DayString, extras: RevisionItemExtras = {}) {
     const late = r.status === 'pending' && r.scheduledFor < today;
     return serializeRevisionItem(r.row, itemSource(r.row), {
         ...(late ? { daysLate: daysLate(r.scheduledFor, today) } : {}),
@@ -130,7 +130,7 @@ export async function moveOffBusyDays(userId: string, now: Date = new Date()): P
             if (!until || until < today) return { moved: 0, until: null, changes: [] };
             const pending = await tx.revision.findMany({
                 where: { userId, status: 'pending' },
-                select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true },
+                select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true, cycles: true },
             });
             const subjectOf = await itemSubjects(tx, userId, pending);
             const goals = new Set(await activeGoalSubjectIds(userId, tx));
@@ -175,7 +175,7 @@ export async function freshStart(userId: string, opts: { dryRun?: boolean | unde
             const { today, tz } = ctx;
             const pending = await tx.revision.findMany({
                 where: { userId, status: 'pending' },
-                select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true },
+                select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true, cycles: true },
             });
             if (!pending.some((r) => fromDbDay(r.scheduledFor) < today)) return { moved: 0, spreadDays: 0, changes: [] };
             const dayOf = new Map(pending.map((r) => [r.id, fromDbDay(r.scheduledFor)]));

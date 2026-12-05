@@ -48,6 +48,14 @@ export type PlanMode = 'normal' | 'busy' | 'comeback';
 // Small helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Where a review stands in its chain for the plan's order (REVISION_SCHEDULE_PLAN §11, B9): its cycle number, but a
+ * repeating schedule's review counts as a first one (its number only grows, so it would sink below every other).
+ */
+export function planRank(r: Pick<Revision, 'cycleNumber' | 'cycles'>): number {
+  return r.cycles === null ? 1 : r.cycleNumber;
+}
+
 /** Estimated minutes of one revision: cycle 1 = 8, otherwise 5. */
 export function revisionMinutes(r: Pick<Revision, 'cycleNumber'>): number {
   return r.cycleNumber === 1 ? PLAN_MINUTES_FIRST_CYCLE : PLAN_MINUTES_LATER_CYCLE;
@@ -122,7 +130,7 @@ export function cappedLateness(scheduledFor: DayString, today: DayString): numbe
 /**
  * The plan's priority order (most important first):
  *   1. linked to an active goal's subjects
- *   2. lower cycle first
+ *   2. lower cycle first (a repeating review counts as cycle 1: planRank)
  *   3. more days late first (capped at 14)
  *   4. scheduledFor ascending
  *   5. id ascending (stable)
@@ -137,7 +145,7 @@ export function planPriority(
     const la = linked(a);
     const lb = linked(b);
     if (la !== lb) return la ? -1 : 1;
-    if (a.cycleNumber !== b.cycleNumber) return a.cycleNumber - b.cycleNumber;
+    if (planRank(a) !== planRank(b)) return planRank(a) - planRank(b);
     const lateA = cappedLateness(a.scheduledFor, today);
     const lateB = cappedLateness(b.scheduledFor, today);
     if (lateA !== lateB) return lateB - lateA;

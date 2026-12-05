@@ -38,6 +38,12 @@ export interface Revision {
    * schedule (never mastered). Undefined (rows built before the column) reads as 4.
    */
   cycles?: number | null;
+  /**
+   * When the row was made (REVISION_SCHEDULE_PLAN §11, B6). A start or a change makes its rows together, so rows made
+   * within a minute of each other belong to one plan; a review moves only the later reviews of its own plan. Absent
+   * (an older caller): every later spaced review counts as the same plan, as before.
+   */
+  createdAt?: Date;
   /** The day it is due, in the user's time zone. */
   scheduledFor: DayString;
   completedAt: Date | null;

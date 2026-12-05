@@ -12,6 +12,8 @@ import { prisma, type TxClient } from '../../db/prisma';
 import { isUniqueViolation } from '../../db/errors';
 import {
     completeRevision,
+    describeSchedule,
+    isMastered,
     thenDay as engineThenDay,
     replaceSchedule,
     rescheduleRevision,
@@ -249,17 +251,31 @@ export async function createRevisionChain(tx: TxClient, userId: string, target: 
     await writeItemRule(tx, target, use);
 }
 
+/** What a list's review carries about its item's schedule (§4.4, §11). */
+export interface ComingExtras {
+    /** Pending: the day it comes back if done today. Done: its item's next coming review. null: none. */
+    thenDay: string | null;
+    /** §4.4: a topic whose doc is a page: the title of the doc it sits in. */
+    inside?: string;
+    /** §11 (B1): done rows only: the item's last planned review is done. */
+    mastered?: boolean;
+    /** §11 (N1): pending rows only: the item's rule and its words, for Change schedule on the review's own row. */
+    schedule?: ScheduleRule;
+    scheduleText?: string;
+}
+
 /**
- * REVISION_SCHEDULE_PLAN §4.4: for pending reviews on a list, the day each comes back if done today (`thenDay`) and,
- * for a page's topic, the title of the doc it sits in (`inside`). Three reads for the whole list.
+ * REVISION_SCHEDULE_PLAN §4.4 and §11: for the reviews on a list, the day each comes back (`thenDay`), for a page's
+ * topic the title of the doc it sits in (`inside`); a pending one also its schedule, a done one whether it is
+ * mastered (Home's Done today said "Mastered" after a reload otherwise). Four reads for the whole list.
  */
-export async function comingExtras(rows: ReadonlyArray<RevisionWithItem>, today: DayString): Promise<Map<string, { thenDay: string | null; inside?: string }>> {
-    const pending = rows.filter((r) => r.status === 'pending');
-    const out = new Map<string, { thenDay: string | null; inside?: string }>();
-    if (!pending.length) return out;
-    const topicIds = [...new Set(pending.map((r) => r.topicId).filter((x): x is string => !!x))];
-    const captureIds = [...new Set(pending.map((r) => r.captureId).filter((x): x is string => !!x))];
-    const docIds = [...new Set(pending.map((r) => r.topic?.docId).filter((x): x is string => !!x))];
+export async function comingExtras(rows: ReadonlyArray<RevisionWithItem>, today: DayString): Promise<Map<string, ComingExtras>> {
+    const listed = rows.filter((r) => r.status === 'pending' || r.status === 'done');
+    const out = new Map<string, ComingExtras>();
+    if (!listed.length) return out;
+    const topicIds = [...new Set(listed.map((r) => r.topicId).filter((x): x is string => !!x))];
+    const captureIds = [...new Set(listed.map((r) => r.captureId).filter((x): x is string => !!x))];
+    const docIds = [...new Set(listed.map((r) => r.topic?.docId).filter((x): x is string => !!x))];
     const [chains, topics, captures, docs] = await Promise.all([
         prisma.revision.findMany({ where: { OR: [{ topicId: { in: topicIds } }, { captureId: { in: captureIds } }] } }),
         prisma.topic.findMany({ where: { id: { in: topicIds } }, select: { id: true, schedule: true } }),
@@ -268,13 +284,41 @@ export async function comingExtras(rows: ReadonlyArray<RevisionWithItem>, today:
     ]);
     const rules = new Map<string, ScheduleRule>([...topics.map((t) => [`t${t.id}`, ruleOf(t.schedule)] as const), ...captures.map((c) => [`c${c.id}`, ruleOf(c.schedule)] as const)]);
     const parentTitle = new Map(docs.map((d) => [d.id, d.parent?.title?.trim() || 'Untitled']));
-    for (const r of pending) {
+    for (const r of listed) {
         const key = r.topicId ? `t${r.topicId}` : `c${r.captureId}`;
         const chain = chains.filter((c) => (r.topicId ? c.topicId === r.topicId : c.captureId === r.captureId)).map(toEngineRevision);
         const inside = r.topic?.docId ? parentTitle.get(r.topic.docId) : undefined;
-        out.set(r.id, { thenDay: engineThenDay(chain, r.id, today, rules.get(key)), ...(inside ? { inside } : {}) });
+        if (r.status === 'done') {
+            const next = chain.filter((c) => c.status === 'pending').sort((a, b) => (a.scheduledFor < b.scheduledFor ? -1 : a.scheduledFor > b.scheduledFor ? 1 : 0))[0];
+            out.set(r.id, { thenDay: next?.scheduledFor ?? null, mastered: isMastered(chain), ...(inside ? { inside } : {}) });
+            continue;
+        }
+        const rule = rules.get(key) ?? ruleOf(null);
+        out.set(r.id, { thenDay: engineThenDay(chain, r.id, today, rule), schedule: rule, scheduleText: describeSchedule(rule), ...(inside ? { inside } : {}) });
     }
     return out;
+}
+
+/**
+ * GET /api/captures/:id/revision (REVISION_SCHEDULE_PLAN §11, N2): a note's coming review and its schedule, for the
+ * note's edit dialog ("Revision · every 7 days · Change · Stop"). `next` null: nothing coming.
+ */
+export async function captureRevision(
+    userId: string,
+    captureId: string
+): Promise<{ title: string; next: { scheduledFor: string; cycleNumber: number; cycles: number | null } | null; done: number; schedule: ScheduleRule; scheduleText: string }> {
+    const capture = await prisma.capture.findFirst({ where: { id: captureId, userId }, select: { id: true, schedule: true, title: true, content: true } });
+    if (!capture) throw notFound();
+    const rows = await prisma.revision.findMany({ where: { captureId }, orderBy: { scheduledFor: 'asc' }, select: { status: true, scheduledFor: true, cycleNumber: true, cycles: true } });
+    const next = rows.find((r) => r.status === 'pending');
+    const rule = ruleOf(capture.schedule);
+    return {
+        title: capture.title?.trim() || capture.content?.trim().slice(0, 50) || 'a note',
+        next: next ? { scheduledFor: fromDbDay(next.scheduledFor), cycleNumber: next.cycleNumber, cycles: next.cycles } : null,
+        done: rows.filter((r) => r.status === 'done').length,
+        schedule: rule,
+        scheduleText: describeSchedule(rule),
+    };
 }
 
 /** P2002 on (item, cycle) = a concurrent start won the race. */
@@ -329,20 +373,48 @@ export async function joinPages(tx: TxClient, userId: string, docId: string): Pr
     return out;
 }
 
-/** POST /api/revisions/start { topicId } | { captureId }, with `schedule` (else the user's default). */
+/**
+ * The rule a start again uses with `resume` (REVISION_SCHEDULE_PLAN §11, N3): the schedule the item had (a stop keeps
+ * it), unless it never had one (no rule kept and no reviews ever) or its set days have all passed; then undefined
+ * (the user's default).
+ */
+async function resumeRule(tx: TxClient, target: RevisionTarget, today: DayString): Promise<ScheduleRule | undefined> {
+    const stored =
+        'topicId' in target
+            ? (await tx.topic.findUnique({ where: { id: target.topicId }, select: { schedule: true } }))?.schedule
+            : (await tx.capture.findUnique({ where: { id: target.captureId }, select: { schedule: true } }))?.schedule;
+    // A null column is the standard 1, 3, 7, 21: what it had only if it ever had reviews.
+    if (stored === null || stored === undefined) return (await tx.revision.count({ where: targetWhere(target) })) ? ruleOf(null) : undefined;
+    const rule = ruleOf(stored);
+    if (rule.kind === 'dates' && !rule.dates.some((d) => d > today)) return undefined;
+    return rule;
+}
+
+/**
+ * POST /api/revisions/start { topicId } | { captureId }, with `schedule` (else the user's default). `resume`: with no
+ * `schedule`, the schedule it had before (a stopped doc started again); `resumed` says whether that rule was used.
+ */
 export async function startItemRevisions(
     userId: string,
     target: RevisionTarget,
     now: Date = new Date(),
-    opts: { schedule?: unknown; pages?: 'keep' | 'join' } = {}
-): Promise<{ chain: ChainRevisionJson[]; joined?: JoinedPage[] }> {
+    opts: { schedule?: unknown; pages?: 'keep' | 'join'; resume?: boolean } = {}
+): Promise<{ chain: ChainRevisionJson[]; joined?: JoinedPage[]; resumed?: boolean; scheduleText: string }> {
     let joined: JoinedPage[] = [];
+    let resumed: boolean | undefined;
+    let used: ScheduleRule | undefined;
     try {
         await prisma.$transaction(async (tx) => {
             const ctx = await loadLearningContext(userId, now, tx);
             await ownedItemOr404(tx, userId, target);
             await lockItem(tx, target);
-            await createRevisionChain(tx, userId, target, ctx.today, scheduleFrom(opts.schedule, ctx.today));
+            let rule = scheduleFrom(opts.schedule, ctx.today);
+            if (!rule && opts.resume) {
+                rule = await resumeRule(tx, target, ctx.today);
+                resumed = !!rule;
+            }
+            used = rule ?? (await defaultRule(tx, userId));
+            await createRevisionChain(tx, userId, target, ctx.today, used);
             if (opts.pages === 'join' && 'topicId' in target) {
                 const docId = (await tx.topic.findUnique({ where: { id: target.topicId }, select: { docId: true } }))?.docId;
                 if (docId) joined = await joinPages(tx, userId, docId);
@@ -351,7 +423,12 @@ export async function startItemRevisions(
     } catch (err) {
         rethrowAlreadyStarted(err);
     }
-    return { chain: await loadChain(target), ...(joined.length ? { joined } : {}) };
+    return {
+        chain: await loadChain(target),
+        ...(joined.length ? { joined } : {}),
+        ...(resumed !== undefined ? { resumed } : {}),
+        scheduleText: used ? describeSchedule(used) : describeSchedule(ruleOf(null)),
+    };
 }
 
 /** A pending row as stored for an undo (stop, change, join): enough to put it back as it was. */
@@ -415,7 +492,8 @@ export async function changeItemSchedule(
             added.push(row.id);
         }
         await writeItemRule(tx, target, rule);
-        return { rows: old.map(storedRow), schedule: before, cycles: rows[0]?.cycles ?? 4, added };
+        // rows[0] exists (checked above); its total may be null (repeating), which must stay null (§11, B7).
+        return { rows: old.map(storedRow), schedule: before, cycles: rows[0]!.cycles, added };
     });
     return { chain: await loadChain(target), replaced };
 }

@@ -193,7 +193,7 @@ export async function getToday(userId: string, now: Date = new Date()) {
         estMinutes: computed.result.estMinutes,
         planned: computed.result.planned.map((r) => serializePlanItem(r, today, coming.get(r.row.id) ?? {})),
         waitingCount: computed.result.waitingCount,
-        doneToday: computed.doneToday.map((r) => serializePlanItem(r, today, { canUndo: !laterDone.has(r.row.id) })),
+        doneToday: computed.doneToday.map((r) => serializePlanItem(r, today, { ...(coming.get(r.row.id) ?? {}), canUndo: !laterDone.has(r.row.id) })),
     };
 
     // ── Stats ──

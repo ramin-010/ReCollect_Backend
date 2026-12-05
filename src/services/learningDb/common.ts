@@ -162,11 +162,13 @@ export const sameStreak = (a: StreakState, b: StreakState): boolean =>
 // ─── Revisions ─────────────────────────────────────────────────────────
 
 export function toEngineRevision(
-    r: Pick<RevisionRow, 'id' | 'topicId' | 'captureId' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'completedAt' | 'status'> & Partial<Pick<RevisionRow, 'cycles'>>
+    r: Pick<RevisionRow, 'id' | 'topicId' | 'captureId' | 'cycleNumber' | 'intervalDays' | 'scheduledFor' | 'completedAt' | 'status'> & Partial<Pick<RevisionRow, 'cycles' | 'createdAt'>>
 ): Revision {
     return {
         // REVISION_SCHEDULE_PLAN R7: left out of a select, it reads as the standard 4.
         ...(r.cycles !== undefined ? { cycles: r.cycles } : {}),
+        // §11 (B6): which rows were made together (one plan).
+        ...(r.createdAt instanceof Date ? { createdAt: r.createdAt } : {}),
         id: r.id,
         topicId: r.topicId,
         captureId: r.captureId,

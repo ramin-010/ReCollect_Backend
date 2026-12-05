@@ -91,32 +91,45 @@ export const logTopicCreate = agentEdit('revision_schedule', {
     },
 });
 
+/**
+ * What a start again rewrites on an item that had reviews (REVISION_SCHEDULE_PLAN §11, B5): the done rows' total and
+ * the item's rule. Its Undo writes both back, so a mastered doc restarted and taken back is mastered again.
+ */
+interface StartPrior {
+    cycles: number | null;
+    schedule: Prisma.JsonValue | null;
+}
+
 /** POST /api/revisions/start {topicId | captureId} */
-export const logRevisionStart = agentEdit<{ existing: string[]; title: string; docId: string | null }>('revision_schedule', {
+export const logRevisionStart = agentEdit<{ existing: string[]; title: string; docId: string | null; prior: StartPrior | null }>('revision_schedule', {
     before: async (req, actor) => {
         const topicId = typeof req.body?.topicId === 'string' ? req.body.topicId : null;
         const captureId = typeof req.body?.captureId === 'string' ? req.body.captureId : null;
-        if (!topicId && !captureId) return { existing: [], title: 'an item', docId: null };
+        if (!topicId && !captureId) return { existing: [], title: 'an item', docId: null, prior: null };
         const existing = await prisma.revision.findMany({
             where: topicId ? { topicId, userId: actor.userId } : { captureId: captureId!, userId: actor.userId },
-            select: { id: true },
+            select: { id: true, cycles: true },
         });
+        const ids = existing.map((r) => r.id);
         if (topicId) {
-            const topic = await prisma.topic.findFirst({ where: { id: topicId, userId: actor.userId }, select: { title: true, docId: true, doc: { select: { title: true } } } });
-            return { existing: existing.map((r) => r.id), title: topic?.doc?.title ?? topic?.title ?? 'a topic', docId: topic?.docId ?? null };
+            const topic = await prisma.topic.findFirst({ where: { id: topicId, userId: actor.userId }, select: { title: true, docId: true, schedule: true, doc: { select: { title: true } } } });
+            const prior = existing.length ? { cycles: existing[0]!.cycles, schedule: topic?.schedule ?? null } : null;
+            return { existing: ids, title: topic?.doc?.title ?? topic?.title ?? 'a topic', docId: topic?.docId ?? null, prior };
         }
-        const capture = await prisma.capture.findFirst({ where: { id: captureId!, userId: actor.userId }, select: { title: true, content: true } });
-        return { existing: existing.map((r) => r.id), title: capture?.title || capture?.content?.slice(0, 50) || 'a note', docId: null };
+        const capture = await prisma.capture.findFirst({ where: { id: captureId!, userId: actor.userId }, select: { title: true, content: true, schedule: true } });
+        const prior = existing.length ? { cycles: existing[0]!.cycles, schedule: capture?.schedule ?? null } : null;
+        return { existing: ids, title: capture?.title || capture?.content?.slice(0, 50) || 'a note', docId: null, prior };
     },
     after: ({ req, before, data }) => {
         const chain: Array<{ _id: string }> = data.chain ?? [];
         const created = chain.map((r) => r._id).filter((id) => !before.existing.includes(id));
         const topicId = typeof req.body?.topicId === 'string' ? req.body.topicId : null;
+        const captureId = typeof req.body?.captureId === 'string' ? req.body.captureId : null;
         return {
             summary: `Scheduled ${quoted(before.title)} for revision`,
-            entityId: topicId ?? (typeof req.body?.captureId === 'string' ? req.body.captureId : null),
+            entityId: topicId ?? captureId,
             docId: before.docId,
-            undoData: { createdTopic: false, topicId, revisionIds: created, joined: data.joined ?? [] },
+            undoData: { createdTopic: false, topicId, captureId, revisionIds: created, joined: data.joined ?? [], prior: (before.prior ?? null) as unknown as Prisma.InputJsonValue },
         };
     },
 });
@@ -509,18 +522,37 @@ export const logRevisionComplete = agentEdit<Awaited<ReturnType<typeof revisionI
     after: ({ before }) => (before && before.status !== 'done' ? { summary: `Marked the review of ${quoted(before.title)} done (review ${before.cycle})`, entityId: before.id } : null),
 });
 
-/** POST /api/revisions/:id/reschedule {day} by an agent: Undo moves it back to its day. */
-export const logRevisionReschedule = agentEdit<Awaited<ReturnType<typeof revisionItem>>>('revision_reschedule', {
-    before: (req, actor) => revisionItem(actor.userId, routeId(req)),
-    after: ({ req, before }) => {
+/** The pending reviews beside a revision (its item's), by id and day: what a move may push along. */
+async function pendingDaysBeside(userId: string, revisionId: string): Promise<Record<string, string>> {
+    const rev = await prisma.revision.findFirst({ where: { id: revisionId, userId }, select: { topicId: true, captureId: true } });
+    if (!rev) return {};
+    const rows = await prisma.revision.findMany({
+        where: { userId, status: 'pending', id: { not: revisionId }, ...(rev.topicId ? { topicId: rev.topicId } : { captureId: rev.captureId }) },
+        select: { id: true, scheduledFor: true },
+    });
+    return Object.fromEntries(rows.map((r) => [r.id, fromDbDay(r.scheduledFor)]));
+}
+
+/**
+ * POST /api/revisions/:id/reschedule {day} by an agent: Undo moves it back to its day, and puts back the later reviews
+ * the move pushed (REVISION_SCHEDULE_PLAN §11, B8: on set days the order rule pushes them; a spaced chain's move them).
+ */
+export const logRevisionReschedule = agentEdit<{ item: Awaited<ReturnType<typeof revisionItem>>; beside: Record<string, string> }>('revision_reschedule', {
+    before: async (req, actor) => ({ item: await revisionItem(actor.userId, routeId(req)), beside: await pendingDaysBeside(actor.userId, routeId(req)) }),
+    after: ({ req, before, data }) => {
+        const { item } = before;
         const to = String(req.body?.day ?? '');
-        if (!before || before.day === to) return null;
-        return { summary: `Moved the review of ${quoted(before.title)} from ${before.day} to ${to}`, entityId: before.id, undoData: { from: before.day, to } };
+        if (!item || item.day === to) return null;
+        const chain: Array<{ _id: string; scheduledFor: string; status: string }> = Array.isArray(data?.chain) ? data.chain : [];
+        const pushed = chain
+            .filter((r) => r._id !== item.id && r.status === 'pending' && before.beside[r._id] !== undefined && before.beside[r._id] !== r.scheduledFor)
+            .map((r) => ({ id: r._id, from: before.beside[r._id]!, to: r.scheduledFor }));
+        return { summary: `Moved the review of ${quoted(item.title)} from ${item.day} to ${to}`, entityId: item.id, undoData: { from: item.day, to, pushed } };
     },
 });
 
 /** What an agent may change in the learning settings (not the time zone or the old routine). */
-export const AGENT_SETTINGS = ['dailyBudgetMin', 'busyUntil', 'nudgeEmailEnabled', 'nudgeTime', 'agentProfile'] as const;
+export const AGENT_SETTINGS = ['dailyBudgetMin', 'busyUntil', 'nudgeEmailEnabled', 'nudgeTime', 'agentProfile', 'revisionSchedule'] as const;
 type AgentSetting = (typeof AGENT_SETTINGS)[number];
 
 /** PATCH /api/learning/settings by an agent: only AGENT_SETTINGS; Undo puts the old values back. */
@@ -529,14 +561,14 @@ export const logSettingsUpdate = agentEdit<Partial<Record<AgentSetting, unknown>
         const keys = Object.keys(req.body ?? {});
         const refused = keys.filter((k) => !(AGENT_SETTINGS as readonly string[]).includes(k));
         if (refused.length > 0) throw new LearningHttpError(403, 'SETTING_NOT_ALLOWED', `Agents may change ${AGENT_SETTINGS.join(', ')}; not ${refused.join(', ')}`);
-        const row = await prisma.user.findUniqueOrThrow({ where: { id: actor.userId }, select: { dailyBudgetMin: true, busyUntil: true, nudgeEmailEnabled: true, nudgeTime: true, agentProfile: true } });
+        const row = await prisma.user.findUniqueOrThrow({ where: { id: actor.userId }, select: { dailyBudgetMin: true, busyUntil: true, nudgeEmailEnabled: true, nudgeTime: true, agentProfile: true, revisionSchedule: true } });
         const all: Record<AgentSetting, unknown> = { ...row, busyUntil: fromDbDayOrNull(row.busyUntil) };
         return Object.fromEntries(keys.map((k) => [k, all[k as AgentSetting]])) as Partial<Record<AgentSetting, unknown>>;
     },
     after: ({ req, before }) => {
         const changed = Object.keys(before).filter((k) => JSON.stringify(before[k as AgentSetting] ?? null) !== JSON.stringify(req.body?.[k] ?? null));
         if (changed.length === 0) return null;
-        const words: Record<string, string> = { dailyBudgetMin: 'daily budget', busyUntil: 'busy until', nudgeEmailEnabled: 'morning email', nudgeTime: 'morning email time', agentProfile: 'profile' };
+        const words: Record<string, string> = { dailyBudgetMin: 'daily budget', busyUntil: 'busy until', nudgeEmailEnabled: 'morning email', nudgeTime: 'morning email time', agentProfile: 'profile', revisionSchedule: 'default revision schedule' };
         return {
             summary: `Changed the settings: ${changed.map((k) => (k === 'agentProfile' ? 'profile' : `${words[k]} ${String(before[k as AgentSetting] ?? 'none')} → ${String(req.body?.[k] ?? 'none')}`)).join(', ')}`,
             undoData: { before } as Prisma.InputJsonValue,

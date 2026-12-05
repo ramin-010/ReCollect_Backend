@@ -5,6 +5,7 @@ import { isTokenRequest, requireUser } from '../../middlwares/auth';
 import { getToday } from '../../services/learningDb/today.service';
 import { ensureTodayForUser } from '../../services/learningDb/rollover.service';
 import {
+    captureRevision,
     changeItemSchedule,
     completeRevisionForUser,
     rescheduleRevisionForUser,
@@ -35,8 +36,8 @@ export const ensureToday = handler(async (req, res) => {
 // REVISION_SCHEDULE_PLAN §4.3: `schedule` is checked by the engine (parseSchedule: 400 BAD_SCHEDULE with a sentence).
 const scheduleField = z.unknown().optional();
 const startSchema = z.union([
-    z.object({ topicId: zId, schedule: scheduleField, pages: z.enum(['keep', 'join']).optional() }).strict(),
-    z.object({ captureId: zId, schedule: scheduleField }).strict(),
+    z.object({ topicId: zId, schedule: scheduleField, pages: z.enum(['keep', 'join']).optional(), resume: z.boolean().optional() }).strict(),
+    z.object({ captureId: zId, schedule: scheduleField, resume: z.boolean().optional() }).strict(),
 ]);
 const targetOf = (body: { topicId: string } | { captureId: string }): RevisionTarget =>
     'topicId' in body ? { topicId: body.topicId } : { captureId: body.captureId };
@@ -44,7 +45,15 @@ const targetOf = (body: { topicId: string } | { captureId: string }): RevisionTa
 /** #4 */
 export const start = handler(async (req, res) => {
     const body = parse(startSchema, req.body);
-    ok(res, await startItemRevisions(requireUser(req).id, targetOf(body), new Date(), { schedule: body.schedule, ...('pages' in body && body.pages ? { pages: body.pages } : {}) }), 201);
+    ok(
+        res,
+        await startItemRevisions(requireUser(req).id, targetOf(body), new Date(), {
+            schedule: body.schedule,
+            ...('pages' in body && body.pages ? { pages: body.pages } : {}),
+            ...(body.resume ? { resume: true } : {}),
+        }),
+        201
+    );
 });
 
 const changeSchema = z.union([z.object({ topicId: zId, schedule: z.unknown() }).strict(), z.object({ captureId: zId, schedule: z.unknown() }).strict()]);
@@ -71,6 +80,11 @@ const restoreSchema = z.union([
 export const restore = handler(async (req, res) => {
     const body = parse(restoreSchema, req.body);
     ok(res, await restoreItemRevisions(requireUser(req).id, targetOf(body), body.rows));
+});
+
+/** GET /api/captures/:id/revision (§11, N2): a note's coming review and its schedule. */
+export const noteRevision = handler(async (req, res) => {
+    ok(res, await captureRevision(requireUser(req).id, param(req, 'id')));
 });
 
 /** #5 */

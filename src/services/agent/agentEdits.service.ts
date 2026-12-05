@@ -18,7 +18,7 @@
 import { removeTopicKeepingNotes } from '../learningDb/items.service';
 import { parseStoredRows, restoreItemRevisions, undoScheduleChange } from '../learningDb/revisions.service';
 import { ruleOf } from '../learning/revisionSchedule';
-import type { AgentEdit, AgentEditKind, GoalStatus } from '@prisma/client';
+import { Prisma, type AgentEdit, type AgentEditKind, type GoalStatus } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { undoPocketDelete, undoPocketUpdate } from './agentPocket.service';
 import { undoSubjectDelete, undoSubjectUpdate } from './agentSubjects.service';
@@ -219,6 +219,16 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
         // Its old day may be past by now: today at the earliest.
         const { today } = await loadLearningContext(userId, now);
         await rescheduleRevisionForUser(userId, id, from < today ? today : from, now);
+        // REVISION_SCHEDULE_PLAN §11 (B8): the later reviews the move pushed go back too, where they still sit on the
+        // day it gave them (a spaced chain's came back with the move above; a set day's stays until here).
+        const pushed = Array.isArray(data['pushed']) ? (data['pushed'] as UndoData[]) : [];
+        for (const p of pushed) {
+            const pid = stringOrNull(p['id']);
+            const pFrom = dayOrNull(p['from']);
+            const pTo = dayOrNull(p['to']);
+            if (!pid || !pFrom || !pTo || pFrom < today) continue;
+            await prisma.revision.updateMany({ where: { id: pid, userId, status: 'pending', scheduledFor: toDbDay(pTo) }, data: { scheduledFor: toDbDay(pFrom) } });
+        }
     },
     settings_update: async ({ userId, data, now }) => {
         const b = (data['before'] ?? {}) as UndoData;
@@ -230,6 +240,8 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
                 ...(typeof b['nudgeEmailEnabled'] === 'boolean' ? { nudgeEmailEnabled: b['nudgeEmailEnabled'] } : {}),
                 ...(typeof b['nudgeTime'] === 'string' ? { nudgeTime: b['nudgeTime'] } : {}),
                 ...('agentProfile' in b ? { agentProfile: stringOrNull(b['agentProfile']) } : {}),
+                // REVISION_SCHEDULE_PLAN §11 (stage 3): the default schedule an agent set goes back (null = the standard).
+                ...('revisionSchedule' in b ? { revisionSchedule: b['revisionSchedule'] ?? null } : {}),
             },
             now
         );
@@ -487,7 +499,19 @@ async function unscheduleRevisions(userId: string, data: UndoData): Promise<void
     if (createdTopic) {
         await prisma.$transaction((tx) => removeTopicKeepingNotes(tx, userId, topicId!)); // its revisions go with it; notes back to the lesson above (R10)
     } else if (revisionIds.length > 0) {
-        await prisma.revision.deleteMany({ where: { id: { in: revisionIds }, userId, status: 'pending' } });
+        const captureId = stringOrNull(data['captureId']);
+        const prior = data['prior'] && typeof data['prior'] === 'object' ? (data['prior'] as UndoData) : null;
+        await prisma.$transaction(async (tx) => {
+            await tx.revision.deleteMany({ where: { id: { in: revisionIds }, userId, status: 'pending' } });
+            // REVISION_SCHEDULE_PLAN §11 (B5): a start again rewrote the done reviews' total and the item's rule: both back.
+            if (prior && (topicId || captureId)) {
+                const cycles = prior['cycles'] === null ? null : typeof prior['cycles'] === 'number' ? prior['cycles'] : 4;
+                const schedule = prior['schedule'] && typeof prior['schedule'] === 'object' ? (prior['schedule'] as Prisma.InputJsonValue) : Prisma.DbNull;
+                await tx.revision.updateMany({ where: topicId ? { topicId, userId } : { captureId: captureId!, userId }, data: { cycles } });
+                if (topicId) await tx.topic.updateMany({ where: { id: topicId, userId }, data: { schedule } });
+                else await tx.capture.updateMany({ where: { id: captureId!, userId }, data: { schedule } });
+            }
+        });
     }
     // REVISION_SCHEDULE_PLAN §5.3: pages that joined this schedule get their own reviews back.
     const joined = Array.isArray(data['joined']) ? (data['joined'] as Array<Record<string, unknown>>) : [];

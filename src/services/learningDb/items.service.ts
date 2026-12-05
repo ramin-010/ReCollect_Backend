@@ -186,6 +186,8 @@ export async function topicStatuses(userId: string, now: Date = new Date()) {
             // REVISION_SCHEDULE_PLAN §4.4: state keeps its five values (older clients); these say the rest.
             repeats: isRepeating(ruleOf(t.schedule)),
             stopped: action.kind === 'completed' && action.stopped,
+            // §11 (A3): a schedule other than the standard, in words (an agent's path line says it).
+            ...(t.schedule ? { scheduleText: describeSchedule(ruleOf(t.schedule)) } : {}),
         };
     });
 }

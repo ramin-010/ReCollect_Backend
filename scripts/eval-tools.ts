@@ -73,7 +73,7 @@ const BRIEF = [
 const READS: Record<string, string> = {
     get_brief: BRIEF,
     get_today: 'Today: reviews Sliding window (rev_sw, doc docsliding) and Caching (rev_cache, doc doccache) · focus "Graphs: BFS" (focus_1) · next topics: Load balancing (top_lb), Graphs (top_graphs) · goal "Backend offer by May" (goal_offer) on track, milestones "Finish System Design" (ms_sd, due 2026-12-15), "20 mock interviews" (ms_mock, due 2027-01-31). Tasks due today: "Call the bank" (task_bank).',
-    list_due: 'Due today: 1. DSA · Sliding window · review 2 · doc docsliding · id rev_sw. 2. System Design · Caching · review 1 · doc doccache · id rev_cache. 21 more overdue waiting for room (23 overdue in all).',
+    list_due: 'Due today: 1. DSA · Sliding window · review 2 · doc docsliding · id rev_sw. 2. System Design · Caching · review 1 · doc doccache · id rev_cache. 3. no subject · Status codes · review 3, repeating · note note_codes · id rev_codes. 21 more overdue waiting for room (23 overdue in all).',
     get_week: 'Week 23-29 Nov: 1 target: "Finish the caching lesson" (wt_cache, open). Last week: 6 h study, 4 topics.',
     list_tasks: '"Call the bank" (task_bank) · due today · normal. "Renew passport" (task_pass) · no day.',
     list_reminders: '"Call mum" at 19:00 today (rem_mum).',

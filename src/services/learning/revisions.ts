@@ -45,6 +45,19 @@ export interface PlannedRevision {
 }
 
 /** The total a row stands for: undefined (a row from before the column) is the standard 4; null is repeating. */
+/** Rows made within this of each other were made by one start or change (§11, B6); a plan's rows differ by milliseconds. */
+const SAME_PLAN_MS = 60_000;
+
+/**
+ * REVISION_SCHEDULE_PLAN §11 (B6): whether `r` belongs to the plan `target` was made with. Rows of two plans (Revise
+ * again, a changed schedule) have gaps counted from different days, so one must never move the other. Without both
+ * stamps (an older caller), the same plan, as before.
+ */
+export function samePlan(r: Pick<Revision, 'createdAt'>, target: Pick<Revision, 'createdAt'>): boolean {
+  if (!r.createdAt || !target.createdAt) return true;
+  return Math.abs(r.createdAt.getTime() - target.createdAt.getTime()) < SAME_PLAN_MS;
+}
+
 export function cyclesOf(r: Pick<Revision, 'cycles'>): number | null {
   return r.cycles === undefined ? REVISION_CYCLES : r.cycles;
 }
@@ -254,7 +267,7 @@ export function completeRevision<T extends Revision>(
   const revisions = [...chain].sort(byCycle).map((r): T => {
     if (r.id === target.id) return { ...r, status: 'done', completedAt };
     // REVISION_SCHEDULE_PLAN §3.2: only spaced rows (intervalDays > 0) move with the review; set dates stay.
-    if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0) {
+    if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0 && samePlan(r, target)) {
       const to = addDays(completedDay, r.intervalDays - target.intervalDays);
       if (to === r.scheduledFor) return r;
       shifts.push({ revisionId: r.id, from: r.scheduledFor, to });
@@ -344,7 +357,7 @@ export function uncompleteRevision<T extends Revision>(
     }
   } else {
     for (const r of chain) {
-      if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0) {
+      if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0 && samePlan(r, target)) {
         dates.set(r.id, addDays(target.scheduledFor, r.intervalDays - target.intervalDays));
       }
     }
@@ -393,7 +406,7 @@ export function rescheduleRevision<T extends Revision>(
     if (target.intervalDays > 0) {
       // Spaced: the later spaced reviews keep their gaps.
       for (const r of chain) {
-        if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0) {
+        if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && samePlan(r, target)) {
           dates.set(r.id, addDays(r.scheduledFor, deltaDays));
         }
       }
@@ -509,7 +522,7 @@ export function thenDay(chain: readonly Revision[], revisionId: string, today: D
   }
   const next = [...chain].filter((r) => r.status === 'pending' && r.cycleNumber > target.cycleNumber).sort(byCycle)[0];
   if (!next) return null;
-  if (next.intervalDays > 0 && target.intervalDays > 0) return addDays(today, next.intervalDays - target.intervalDays);
+  if (next.intervalDays > 0 && target.intervalDays > 0 && samePlan(next, target)) return addDays(today, next.intervalDays - target.intervalDays);
   return next.scheduledFor;
 }
 

@@ -13,11 +13,13 @@ import {
     ruleOf,
     startPlan,
     STANDARD,
+    samePlan,
     thenDay,
     uncompleteRevision,
     type Revision,
     type ScheduleRule,
 } from '../../../src/services/learning';
+import { planRank } from '../../../src/services/learning/plan';
 import { IST, ist } from './_fixtures';
 
 /** A chain from a rule started on `startDay`: ids r1..rn. */
@@ -190,5 +192,42 @@ describe('thenDay', () => {
         expect(thenDay(dates, 'r1', '2026-12-10')).toBe('2026-12-20');
         const rule: ScheduleRule = { kind: 'every', days: 7 };
         expect(thenDay(chainOf(rule, '2026-12-05'), 'r1', '2026-12-12', rule)).toBe('2026-12-19');
+    });
+});
+
+// REVISION_SCHEDULE_PLAN §11 (B6, B9): two plans in one chain; a repeating review's place in the plan.
+describe('two plans in one chain (§11, B6)', () => {
+    const month = new Date('2026-11-05T06:00:00Z');
+    const now = new Date('2026-12-05T06:00:00Z');
+    it('a review done late moves the later reviews of its own plan, never the next plan’s', () => {
+        const chain: Revision[] = [
+            { id: 'r1', topicId: 't1', captureId: null, cycleNumber: 1, intervalDays: 1, scheduledFor: '2026-11-06', status: 'done', completedAt: month, cycles: 4, createdAt: month },
+            { id: 'r2', topicId: 't1', captureId: null, cycleNumber: 2, intervalDays: 3, scheduledFor: '2026-11-08', status: 'pending', completedAt: null, cycles: 4, createdAt: month },
+            { id: 'r3', topicId: 't1', captureId: null, cycleNumber: 3, intervalDays: 7, scheduledFor: '2026-12-12', status: 'pending', completedAt: null, cycles: 4, createdAt: now },
+            { id: 'r4', topicId: 't1', captureId: null, cycleNumber: 4, intervalDays: 21, scheduledFor: '2026-12-26', status: 'pending', completedAt: null, cycles: 4, createdAt: now },
+        ];
+        const done = completeRevision(chain, 'r2', now, IST);
+        expect(done.patches).toEqual([{ id: 'r2', status: 'done', completedAt: now }]);
+        expect(thenDay(chain, 'r2', '2026-12-05')).toBe('2026-12-12');
+    });
+
+    it('rows without a stamp (an older caller) move as before', () => {
+        const chain = chainOf({ kind: 'spaced', days: [1, 3, 7] }, '2026-12-01');
+        const done = completeRevision(chain, 'r1', ist('2026-12-05', '10:00'), IST);
+        expect(days(done.revisions)).toMatchObject({ 2: '2026-12-07', 3: '2026-12-11' });
+    });
+
+    it('samePlan: within a minute is one plan', () => {
+        expect(samePlan({ createdAt: new Date(0) }, { createdAt: new Date(59_000) })).toBe(true);
+        expect(samePlan({ createdAt: new Date(0) }, { createdAt: new Date(61_000) })).toBe(false);
+        expect(samePlan({}, { createdAt: new Date(0) })).toBe(true);
+    });
+});
+
+describe('a repeating review in the plan (§11, B9)', () => {
+    it('ranks as a first review, not by its ever-growing number', () => {
+        expect(planRank({ cycleNumber: 9, cycles: null })).toBe(1);
+        expect(planRank({ cycleNumber: 3, cycles: 4 })).toBe(3);
+        expect(planRank({ cycleNumber: 3 })).toBe(3);
     });
 });

@@ -96,6 +96,8 @@ export const TOKEN_ROUTES: readonly TokenRoute[] = [
     route('POST', '/api/revisions/start', 'learning:write'),
     route('PUT', '/api/revisions/schedule', 'learning:write'),
     route('POST', '/api/revisions/stop', 'learning:write'),
+    // REVISION_SCHEDULE_PLAN §11 (stage 3): a note on revision, read before stop_revision / set_revision_schedule.
+    route('GET', '/api/captures/:id/revision', 'read'),
     route('GET', '/api/goals', 'read'),
     route('POST', '/api/goals', 'learning:write'),
     route('PATCH', '/api/goals/:id', 'learning:write'),

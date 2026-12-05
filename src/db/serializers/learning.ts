@@ -137,6 +137,11 @@ export interface RevisionItemExtras {
     thenDay?: string | null;
     /** §4.4: a topic whose doc is a page: the title of the doc it sits in. */
     inside?: string;
+    /** §11 (B1): done items: every planned review of it is done. */
+    mastered?: boolean;
+    /** §11 (N1): pending items: the schedule it runs on, and in words. */
+    schedule?: unknown;
+    scheduleText?: string;
 }
 
 /**
@@ -162,6 +167,9 @@ export function serializeRevisionItem(
         ...(extras.minutes !== undefined ? { minutes: extras.minutes } : {}),
         ...(extras.thenDay !== undefined ? { thenDay: extras.thenDay } : {}),
         ...(extras.inside !== undefined ? { inside: extras.inside } : {}),
+        ...(extras.mastered !== undefined ? { mastered: extras.mastered } : {}),
+        ...(extras.schedule !== undefined ? { schedule: extras.schedule } : {}),
+        ...(extras.scheduleText !== undefined ? { scheduleText: extras.scheduleText } : {}),
     };
     if (source.topic) {
         const t = source.topic;

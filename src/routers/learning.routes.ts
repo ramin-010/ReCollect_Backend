@@ -85,6 +85,7 @@ router.get('/captures', auth, items.listCapturesHandler); // Ctrl K → Find; Al
 router.get('/captures/categories', auth, items.captureCategoriesHandler);
 router.post('/captures', auth, items.createCaptureHandler);
 router.patch('/captures/:id', auth, items.updateCaptureHandler);
+router.get('/captures/:id/revision', auth, rev.noteRevision); // REVISION_SCHEDULE_PLAN §11 (N2): the note's edit dialog
 router.delete('/captures/:id', auth, items.deleteCaptureHandler);
 
 // #21 Uploads
