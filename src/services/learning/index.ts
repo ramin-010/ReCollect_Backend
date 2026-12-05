@@ -22,6 +22,7 @@ export * from './errors';
 export * from './types';
 export * from './time';
 export * from './revisions';
+export * from './revisionSchedule';
 export * from './streaks';
 export * from './schedule';
 export * from './dayManager';

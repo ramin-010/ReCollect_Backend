@@ -17,6 +17,7 @@ export function learningErrorStatus(code: LearningErrorCode): number {
     case 'INVALID_RANGE':
     case 'CATCH_UP_INVALID':
     case 'DEBRIEF_INVALID':
+    case 'BAD_SCHEDULE':
       return 400;
     case 'REVISION_NOT_FOUND':
       return 404;

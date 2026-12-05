@@ -31,10 +31,10 @@ describe('startRevisions (revision.actions.ts startTopicRevisions / startCapture
     expect(REVISION_INTERVALS).toEqual([1, 3, 7, 21]);
     expect(REVISION_CYCLES).toBe(4);
     expect(startRevisions('2026-10-21')).toEqual([
-      { cycleNumber: 1, intervalDays: 1, scheduledFor: '2026-10-22', status: 'pending', completedAt: null },
-      { cycleNumber: 2, intervalDays: 3, scheduledFor: '2026-10-24', status: 'pending', completedAt: null },
-      { cycleNumber: 3, intervalDays: 7, scheduledFor: '2026-10-28', status: 'pending', completedAt: null },
-      { cycleNumber: 4, intervalDays: 21, scheduledFor: '2026-11-11', status: 'pending', completedAt: null },
+      { cycleNumber: 1, intervalDays: 1, scheduledFor: '2026-10-22', status: 'pending', completedAt: null, cycles: 4 },
+      { cycleNumber: 2, intervalDays: 3, scheduledFor: '2026-10-24', status: 'pending', completedAt: null, cycles: 4 },
+      { cycleNumber: 3, intervalDays: 7, scheduledFor: '2026-10-28', status: 'pending', completedAt: null, cycles: 4 },
+      { cycleNumber: 4, intervalDays: 21, scheduledFor: '2026-11-11', status: 'pending', completedAt: null, cycles: 4 },
     ]);
   });
 
@@ -295,7 +295,7 @@ describe('earliest pending per item, next action, progress', () => {
     expect(nextRevisionAction(chain, '2026-10-21')).toMatchObject({ kind: 'due', next: { id: 'r1' } });
     expect(nextRevisionAction(chain, '2026-10-25')).toMatchObject({ kind: 'due', next: { id: 'r1' } });
     const allDone = chain.map((r) => ({ ...r, status: 'done' as const, completedAt: new Date() }));
-    expect(nextRevisionAction(allDone, '2026-10-21')).toEqual({ kind: 'completed' });
+    expect(nextRevisionAction(allDone, '2026-10-21')).toEqual({ kind: 'completed', stopped: false });
   });
 
   it('progress counters: mastered, in progress, not started (topics only)', () => {

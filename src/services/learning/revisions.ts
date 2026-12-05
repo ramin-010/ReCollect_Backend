@@ -19,7 +19,8 @@
  * removes Revise's "today starts at 05:30 IST" bug (see time.ts).
  */
 import { LearningError } from './errors';
-import { addDays, assertDay, dayOf, DEFAULT_TIMEZONE, diffDays, type DayString } from './time';
+import { isRepeating, nextOccurrence, planFor, STANDARD, type ScheduleRule } from './revisionSchedule';
+import { addDays, assertDay, dayOf, DEFAULT_TIMEZONE, diffDays, maxDay, type DayString } from './time';
 import type { Revision, RevisionStatus, RevisionWithSubject } from './types';
 
 /** Revise's fixed schedule: cycles at +1, +3, +7 and +21 days. */
@@ -39,6 +40,18 @@ export interface PlannedRevision {
   scheduledFor: DayString;
   status: 'pending';
   completedAt: null;
+  /** REVISION_SCHEDULE_PLAN R7: the chain's number of reviews; null on a repeating schedule. */
+  cycles: number | null;
+}
+
+/** The total a row stands for: undefined (a row from before the column) is the standard 4; null is repeating. */
+export function cyclesOf(r: Pick<Revision, 'cycles'>): number | null {
+  return r.cycles === undefined ? REVISION_CYCLES : r.cycles;
+}
+
+/** A chain on a repeating schedule (its rows carry cycles null). */
+export function isRepeatingChain(chain: readonly Pick<Revision, 'cycles'>[]): boolean {
+  return chain.some((r) => r.cycles === null);
 }
 
 /** The fields of one revision row that an operation changed. */
@@ -65,6 +78,8 @@ export interface CompletionUndo {
   revisionId: string;
   completedDay: DayString;
   shifts: ScheduleShift[];
+  /** REVISION_SCHEDULE_PLAN §3.2: the id of the next review a repeating completion made (the service fills it in). */
+  spawned?: string;
 }
 
 export interface CompleteRevisionResult<T extends Revision> {
@@ -74,8 +89,10 @@ export interface CompleteRevisionResult<T extends Revision> {
   /** The user-local day the completion counts for (streaks, DailyHistory, "done today"). */
   completedDay: DayString;
   undo: CompletionUndo;
-  /** True when this completion finished cycle 4. */
+  /** True when this completion finished the last planned review (R7). */
   mastered: boolean;
+  /** A repeating schedule's next review, to insert (null otherwise). */
+  spawn: PlannedRevision | null;
 }
 
 export interface UncompleteRevisionResult<T extends Revision> {
@@ -155,18 +172,44 @@ function applyDates<T extends Revision>(chain: readonly T[], dates: ReadonlyMap<
  * Revise's createMany would add a second set of four; only the topic page's
  * button state prevented that.
  */
-export function startRevisions(startDay: DayString, existing: readonly Revision[] = []): PlannedRevision[] {
+export function startRevisions(startDay: DayString, existing: readonly Revision[] = [], rule: ScheduleRule = STANDARD): PlannedRevision[] {
+  return startPlan(startDay, existing, rule).rows;
+}
+
+/**
+ * REVISION_SCHEDULE_PLAN §3.2: the rows to add when an item starts (again). Throws ALREADY_STARTED only while a
+ * review is pending; after done (or stopped) reviews it numbers on from the highest cycle, and `cyclesPatch` is the
+ * new total for the done rows (null = repeating).
+ */
+export function startPlan(
+  startDay: DayString,
+  existing: readonly Revision[],
+  rule: ScheduleRule,
+): { rows: PlannedRevision[]; cyclesPatch: number | null } {
   assertDay(startDay);
-  if (existing.length > 0) {
+  if (existing.some((r) => r.status === 'pending')) {
     throw new LearningError('ALREADY_STARTED', 'This item already has revisions');
   }
-  return REVISION_INTERVALS.map((intervalDays, index) => ({
-    cycleNumber: index + 1,
-    intervalDays,
-    scheduledFor: addDays(startDay, intervalDays),
-    status: 'pending' as const,
-    completedAt: null,
-  }));
+  const from = existing.reduce((m, r) => Math.max(m, r.cycleNumber), 0) + 1;
+  const rows = planFor(rule, startDay, from);
+  return { rows, cyclesPatch: rows[0]?.cycles ?? null };
+}
+
+/**
+ * REVISION_SCHEDULE_PLAN §3.2 (R8): a schedule changed. Every pending row goes; the new plan starts today, numbered
+ * after the highest done cycle; `cycles` is the new total for every row that stays.
+ */
+export function replaceSchedule(
+  chain: readonly Revision[],
+  rule: ScheduleRule,
+  today: DayString,
+): { removeIds: string[]; add: PlannedRevision[]; cycles: number | null } {
+  assertSingleItem(chain);
+  const removeIds = chain.filter((r) => r.status === 'pending').map((r) => r.id);
+  const kept = chain.filter((r) => r.status !== 'pending');
+  const from = kept.reduce((m, r) => Math.max(m, r.cycleNumber), 0) + 1;
+  const add = planFor(rule, today, from);
+  return { removeIds, add, cycles: add[0]?.cycles ?? null };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -197,6 +240,7 @@ export function completeRevision<T extends Revision>(
   revisionId: string,
   completedAt: Date,
   tz: string = DEFAULT_TIMEZONE,
+  rule?: ScheduleRule,
 ): CompleteRevisionResult<T> {
   assertSingleItem(chain);
   const target = findRevision(chain, revisionId);
@@ -209,7 +253,8 @@ export function completeRevision<T extends Revision>(
   const patches: RevisionPatch[] = [{ id: target.id, status: 'done', completedAt }];
   const revisions = [...chain].sort(byCycle).map((r): T => {
     if (r.id === target.id) return { ...r, status: 'done', completedAt };
-    if (r.cycleNumber > target.cycleNumber && r.status === 'pending') {
+    // REVISION_SCHEDULE_PLAN §3.2: only spaced rows (intervalDays > 0) move with the review; set dates stay.
+    if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0) {
       const to = addDays(completedDay, r.intervalDays - target.intervalDays);
       if (to === r.scheduledFor) return r;
       shifts.push({ revisionId: r.id, from: r.scheduledFor, to });
@@ -219,12 +264,23 @@ export function completeRevision<T extends Revision>(
     return r;
   });
 
+  // R6: a repeating chain keeps one coming review: the next is made now, after the later of the day it was done and
+  // the day it was due (done early, the next is still after its own day); every N days counts from the day done.
+  let spawn: PlannedRevision | null = null;
+  if (cyclesOf(target) === null && !revisions.some((r) => r.status === 'pending')) {
+    if (!rule || !isRepeating(rule)) throw new LearningError('RULE_NEEDED', 'A repeating schedule needs its rule to plan the next review');
+    const after = rule.kind === 'every' ? completedDay : maxDay(completedDay, target.scheduledFor);
+    const top = revisions.reduce((m, r) => Math.max(m, r.cycleNumber), 0);
+    spawn = { cycleNumber: top + 1, intervalDays: 0, scheduledFor: nextOccurrence(rule, after), status: 'pending', completedAt: null, cycles: null };
+  }
+
   return {
     revisions,
     patches,
     completedDay,
     undo: { revisionId: target.id, completedDay, shifts },
     mastered: isMastered(revisions),
+    spawn,
   };
 }
 
@@ -288,7 +344,7 @@ export function uncompleteRevision<T extends Revision>(
     }
   } else {
     for (const r of chain) {
-      if (r.cycleNumber > target.cycleNumber && r.status === 'pending') {
+      if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0 && target.intervalDays > 0) {
         dates.set(r.id, addDays(target.scheduledFor, r.intervalDays - target.intervalDays));
       }
     }
@@ -334,9 +390,25 @@ export function rescheduleRevision<T extends Revision>(
   const dates = new Map<string, DayString>();
   if (deltaDays !== 0) {
     dates.set(target.id, newDay);
-    for (const r of chain) {
-      if (r.cycleNumber > target.cycleNumber && r.status === 'pending') {
-        dates.set(r.id, addDays(r.scheduledFor, deltaDays));
+    if (target.intervalDays > 0) {
+      // Spaced: the later spaced reviews keep their gaps.
+      for (const r of chain) {
+        if (r.cycleNumber > target.cycleNumber && r.status === 'pending' && r.intervalDays > 0) {
+          dates.set(r.id, addDays(r.scheduledFor, deltaDays));
+        }
+      }
+    }
+    // REVISION_SCHEDULE_PLAN §3.2, the order rule: a later pending review never lands on or before the one before it.
+    let prev: DayString | null = null;
+    for (const r of [...chain].sort(byCycle)) {
+      if (r.status !== 'pending') continue;
+      const day = dates.get(r.id) ?? r.scheduledFor;
+      if (prev !== null && r.cycleNumber > target.cycleNumber && day <= prev) {
+        const pushed = addDays(prev, 1);
+        dates.set(r.id, pushed);
+        prev = pushed;
+      } else {
+        prev = day;
       }
     }
   }
@@ -347,9 +419,12 @@ export function rescheduleRevision<T extends Revision>(
 // Status questions
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Mastered = the item's cycle 4 is done (page.tsx: `cycleNumber >= 4, status 'done'`). */
+/** R7: mastered = the last planned review is done. A repeating chain (cycles null) is never mastered. */
 export function isMastered(chain: readonly Revision[]): boolean {
-  return chain.some((r) => r.cycleNumber >= REVISION_CYCLES && r.status === 'done');
+  return chain.some((r) => {
+    const total = cyclesOf(r);
+    return total !== null && r.cycleNumber >= total && r.status === 'done';
+  });
 }
 
 /** Pending and scheduled on or before `today`. */
@@ -398,7 +473,8 @@ export function earliestPendingPerItem<T extends Revision>(revisions: readonly T
 /** The topic page's revision button (useTopicRevisions.ts). */
 export type NextRevisionAction<T extends Revision> =
   | { kind: 'start' }
-  | { kind: 'completed' }
+  /** Nothing pending. `stopped`: not mastered (its coming reviews were stopped). Kept one kind for older clients (R11). */
+  | { kind: 'completed'; stopped: boolean }
   | { kind: 'wait'; next: T; inDays: number }
   | { kind: 'early'; next: T }
   | { kind: 'due'; next: T };
@@ -412,11 +488,29 @@ export type NextRevisionAction<T extends Revision> =
 export function nextRevisionAction<T extends Revision>(chain: readonly T[], today: DayString): NextRevisionAction<T> {
   if (chain.length === 0) return { kind: 'start' };
   const next = [...chain].filter((r) => r.status === 'pending').sort(bySchedule)[0];
-  if (!next) return { kind: 'completed' };
+  if (!next) return { kind: 'completed', stopped: !isMastered(chain) };
   const inDays = diffDays(next.scheduledFor, today);
   if (inDays >= 2) return { kind: 'wait', next, inDays };
   if (inDays === 1) return { kind: 'early', next };
   return { kind: 'due', next };
+}
+
+/**
+ * REVISION_SCHEDULE_PLAN §3.2: the day the item comes back if review `revisionId` is done on `today`; null when it is
+ * the last one. Spaced: the next pending review re-anchored; set date: the next pending one's day; repeating: the
+ * rule's next occurrence (null without the rule).
+ */
+export function thenDay(chain: readonly Revision[], revisionId: string, today: DayString, rule?: ScheduleRule): DayString | null {
+  const target = chain.find((r) => r.id === revisionId);
+  if (!target) return null;
+  if (cyclesOf(target) === null) {
+    if (!rule || !isRepeating(rule)) return null;
+    return nextOccurrence(rule, rule.kind === 'every' ? today : maxDay(today, target.scheduledFor));
+  }
+  const next = [...chain].filter((r) => r.status === 'pending' && r.cycleNumber > target.cycleNumber).sort(byCycle)[0];
+  if (!next) return null;
+  if (next.intervalDays > 0 && target.intervalDays > 0) return addDays(today, next.intervalDays - target.intervalDays);
+  return next.scheduledFor;
 }
 
 /** Topic progress counters from page.tsx (only topics count; captures do not). */

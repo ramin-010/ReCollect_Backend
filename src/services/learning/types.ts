@@ -26,10 +26,18 @@ export interface Revision {
   /** Exactly one of topicId / captureId is set (Revise: topic revisions vs capture/quick-note revisions). */
   topicId: string | null;
   captureId: string | null;
-  /** 1..4 */
+  /** 1..cycles, or counting up without end on a repeating schedule. */
   cycleNumber: number;
-  /** 1, 3, 7 or 21: the cycle's interval, used for the cascading shifts. */
+  /**
+   * Spaced schedules: days from the start (1, 3, 7, 21 by default), used for the cascading shifts.
+   * 0 for a review on a set date or a repeating review: nothing cascades from it.
+   */
   intervalDays: number;
+  /**
+   * REVISION_SCHEDULE_PLAN R7: how many reviews the plan has (the same on every row of a chain); null on a repeating
+   * schedule (never mastered). Undefined (rows built before the column) reads as 4.
+   */
+  cycles?: number | null;
   /** The day it is due, in the user's time zone. */
   scheduledFor: DayString;
   completedAt: Date | null;

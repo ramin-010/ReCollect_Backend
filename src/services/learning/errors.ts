@@ -21,7 +21,11 @@ export type LearningErrorCode =
   | 'UNDO_MISMATCH'
   | 'ALREADY_STARTED'
   | 'CATCH_UP_INVALID'
-  | 'DEBRIEF_INVALID';
+  | 'DEBRIEF_INVALID'
+  /** REVISION_SCHEDULE_PLAN §3.1: a schedule the engine can't plan (the message is a sentence the UI shows). */
+  | 'BAD_SCHEDULE'
+  /** A repeating chain completed without its rule (a caller that forgot to pass it). */
+  | 'RULE_NEEDED';
 
 export class LearningError extends Error {
   readonly code: LearningErrorCode;
