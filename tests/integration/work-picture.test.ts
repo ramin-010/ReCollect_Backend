@@ -4,7 +4,7 @@
 // only its own lines; Claude Code's lists keep their rows' ids; what is open closes when a later line follows it; the
 // same picture on every surface (get_work_log's views, the briefs, the night, /you); the person's two choices (keep a
 // log; share work folders' lines with connected chats); the daily cap; off and paused.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/db/prisma';
 import { setAiClientForTests } from '../../src/services/claude/client';
 import { drainBuddyQueue } from '../../src/services/buddy/worker';
@@ -29,9 +29,18 @@ beforeEach(async () => {
     fake.reset();
     await prisma.buddyChunk.deleteMany({});
 });
+afterEach(() => vi.useRealTimers());
 
 /** Friday 20 Nov 2026, from 11:30 in Kolkata (the test person's clock is read through loadLearningContext). */
 const AT = (min: number) => new Date(Date.UTC(2026, 10, 20, 6, min));
+/**
+ * The open view reads the server's clock: the last 30 days, and what closed in the last 7. Its checks run on that Friday
+ * (only Date is faked), so they hold on any real day (on the real clock they failed from 11-27, and from 12-20 on).
+ */
+const serverClockAt = (at: Date) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+};
 const CHATGPT = { app: 'ChatGPT' };
 const CLAUDE = { app: 'Claude' };
 
@@ -181,6 +190,7 @@ describe('news on a known thing (`on`), and its order', () => {
     it('an open problem from another app is closed by a line on it; a day shows each thing once; what is open is empty again', async () => {
         const { user, today } = await setup();
         const reader = asAgent((await createTestToken(user, ['read'], 'Claude')).token, 'Claude');
+        serverClockAt(AT(45));
         const open = saved(await logLine(user.id, CHATGPT, { text: 'Review found the rollback script skips the cache', kind: 'stuck', project: 'api' }, AT(0)));
         expect((await reader.get('/api/buddy/work?view=open')).body.data[0].projects[0].lines.map((l: { _id: string }) => l._id)).toEqual([open.line._id]);
         // The brief a new chat starts with carries it as open, with its id.
@@ -386,6 +396,7 @@ describe('stale open lines (the live hour, 11-20): marked likely done at once, s
 describe('the person’s choices, and one picture on every surface', () => {
     it("share off: a work folder's lines stay in their folder and in Recollect; connected chats never see them, but a literal repeat is still caught", async () => {
         const { user, today } = await setup({ shareOfficeWork: false });
+        serverClockAt(AT(45));
         await logWork(user.id, { key: 'lw_office', project: 'erp', office: true, app: 'Claude Code', lines: [{ kind: 'did', text: 'Fixed the vendor invoice import' }, { kind: 'stuck', text: 'Tax report totals off by a rupee' }] }, AT(0));
         saved(await logLine(user.id, CHATGPT, { text: 'Drafted the blog post on caching', kind: 'did', project: 'writing' }, AT(1)));
         const chat = asAgent((await createTestToken(user, ['read', 'sessions:write'], 'ChatGPT')).token, 'ChatGPT');
