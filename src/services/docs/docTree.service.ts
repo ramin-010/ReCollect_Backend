@@ -166,9 +166,19 @@ export async function pagesInside(docId: string, userId: string, db: DbClient = 
     return orderTree(inside.filter((r) => can.has(r.id)), docId);
 }
 
-/** Puts a doc back where it was (a failed request's move, taken back; updatedAt stays). */
-export async function placeAt(docId: string, place: { parentId: string | null; position: number }, db: DbClient = prisma): Promise<void> {
-    await db.$executeRaw`UPDATE "Doc" SET "parentId" = ${place.parentId}, "position" = ${place.position} WHERE "id" = ${docId}`;
+/**
+ * Puts a doc back where it was (a failed request's move, taken back; updatedAt stays). With `folderId` (a move's
+ * `before`), its folder too, while that folder still exists (DOC_FOLDERS_PLAN §4.2).
+ */
+export async function placeAt(docId: string, place: { parentId: string | null; position: number; folderId?: string | null }, db: DbClient = prisma): Promise<void> {
+    if (place.folderId === undefined) {
+        await db.$executeRaw`UPDATE "Doc" SET "parentId" = ${place.parentId}, "position" = ${place.position} WHERE "id" = ${docId}`;
+        return;
+    }
+    await db.$executeRaw`
+        UPDATE "Doc" SET "parentId" = ${place.parentId}, "position" = ${place.position},
+            "folderId" = (SELECT f."id" FROM "DocFolder" f WHERE f."id" = ${place.folderId})
+        WHERE "id" = ${docId}`;
 }
 
 /** For search hits: the titles above each doc that the user can open, root first (the unbroken run nearest the doc). */
@@ -308,12 +318,23 @@ export interface MoveTarget {
     parentId: string | null;
     /** A page of that parent to go after, or 'start'; left out = after its last page. */
     after?: string | undefined;
+    /** DOC_FOLDERS_PLAN §4.2: at the top level, the folder of theirs it goes in; null or left out = no folder (F3: a
+     *  doc moved to the top level without one leaves its folder). Refused with a parent. */
+    folderId?: string | null | undefined;
+}
+
+/** Where a doc sits: its parent, its place there and its folder (top level only). */
+export interface DocPlace {
+    parentId: string | null;
+    position: number;
+    folderId: string | null;
 }
 
 export interface MoveResult {
     title: string;
-    before: { parentId: string | null; position: number };
-    after: { parentId: string | null; position: number };
+    /** Each with its folder, so every Undo that replays a move puts the folder back. */
+    before: DocPlace;
+    after: DocPlace;
     /** The title of the doc it went inside (null = the top level). */
     parentTitle: string | null;
     /** Notes written on it or its pages whose lesson is no longer above them: their page is forgotten (D4). */
@@ -321,14 +342,20 @@ export interface MoveResult {
 }
 
 /**
- * PATCH /api/docs/:id { parentId, after } and the agent's move_doc. Checks, in order, each with its own message:
- * the doc is the user's own and not in the trash; the target is theirs and not in the trash; not inside itself;
- * the lesson rule (D5); at most 64 levels; `after` is one of the target's pages. Then one UPDATE (updatedAt stays).
+ * PATCH /api/docs/:id { parentId, after, folderId } and the agent's move_doc. Checks, in order, each with its own
+ * message: a parent and a folder are not both named; the doc is the user's own and not in the trash; the target is
+ * theirs and not in the trash; not inside itself; at most 64 levels; the folder is theirs; `after` is one of the
+ * target's pages. Then one UPDATE of the parent, the place and the folder (updatedAt stays): the folder is null when
+ * the target is a doc (F3), else the named folder or null.
  */
 export async function moveDoc(userId: string, docId: string, to: MoveTarget): Promise<MoveResult> {
+    if (to.parentId && to.folderId) throw new ErrorResponse(400, 'A page sits inside its doc, not in a folder: give parentId or folderId, not both');
     return prisma.$transaction(async (tx) => {
         await lockTrees(tx, userId);
-        const doc = await tx.doc.findFirst({ where: { id: docId, ...accessibleDocWhere(userId) }, select: { id: true, title: true, userId: true, parentId: true, position: true, trashedAt: true } });
+        const doc = await tx.doc.findFirst({
+            where: { id: docId, ...accessibleDocWhere(userId) },
+            select: { id: true, title: true, userId: true, parentId: true, position: true, trashedAt: true, folderId: true },
+        });
         if (!doc) throw new ErrorResponse(404, 'Doc not found');
         if (doc.userId !== userId) throw new ErrorResponse(403, 'Only the owner can move a doc');
         if (doc.trashedAt) throw new ErrorResponse(409, 'This doc is in the trash: restore it first');
@@ -350,14 +377,20 @@ export async function moveDoc(userId: string, docId: string, to: MoveTarget): Pr
             const height = inside.reduce((m, r) => Math.max(m, r.depth), 0);
             if (targetLevel + 1 + height > MAX_DEPTH) throw new ErrorResponse(409, 'That would nest its pages too deep');
         }
+        let folderId: string | null = null;
+        if (to.folderId) {
+            const folder = await tx.docFolder.findFirst({ where: { id: to.folderId, userId }, select: { id: true } });
+            if (!folder) throw new ErrorResponse(404, 'The folder to move it into was not found');
+            folderId = folder.id;
+        }
         if (to.after !== undefined && !target) throw new ErrorResponse(400, '`after` places a page among the pages of the doc it goes into: give parentId too');
         const position = target ? (to.after !== undefined ? await positionAfter(target.id, to.after, tx, docId) : await nextPosition(target.id, tx)) : 0;
-        await tx.$executeRaw`UPDATE "Doc" SET "parentId" = ${target?.id ?? null}, "position" = ${position} WHERE "id" = ${docId}`;
+        await tx.$executeRaw`UPDATE "Doc" SET "parentId" = ${target?.id ?? null}, "position" = ${position}, "folderId" = ${folderId} WHERE "id" = ${docId}`;
         const notesCleared = await forgetStrayNotePages(docId, inside, target?.id ?? null, tx);
         return {
             title: doc.title,
-            before: { parentId: doc.parentId, position: doc.position },
-            after: { parentId: target?.id ?? null, position },
+            before: { parentId: doc.parentId, position: doc.position, folderId: doc.folderId },
+            after: { parentId: target?.id ?? null, position, folderId },
             parentTitle: target?.title ?? null,
             notesCleared,
         };

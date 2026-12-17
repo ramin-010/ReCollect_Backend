@@ -69,6 +69,7 @@ model User {
   updatedAt     DateTime     @updatedAt
 
   docs                 Doc[]
+  docFolders           DocFolder[]
   docCollaborations    DocCollaborator[]
   accessRequests       AccessRequest[]
   todos                Todo[]
@@ -309,12 +310,33 @@ model Doc {
   trashedWithId    String?
   /// DOC_PAGES_PLAN D4: the notes written on this page (each keeps its lesson's topic).
   pageNotes        Capture[]
+  /// DOC_FOLDERS_PLAN (12-18): the owner's folder this doc sits in (null = none). Kept by code, not the database: only
+  /// a top-level doc of the folder's owner has one (a move inside a doc clears it). SET NULL: deleting a folder keeps
+  /// its docs. A trashed doc keeps it, so a restore puts it back in its folder.
+  folderId         String?
+  folder           DocFolder?        @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([userId, updatedAt(sort: Desc)])
   @@index([searchVector], type: Gin)
   @@index([trashedAt])
   @@index([parentId, position])
+  @@index([folderId])
+}
+
+/// DOC_FOLDERS_PLAN (12-18): a named group in the owner's docs list that holds top-level docs and does nothing else
+/// (no learning, sharing or reviews; one level). Private to its owner.
+model DocFolder {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Trimmed, inner whitespace collapsed, 1-80 characters; unique per owner in any case (the service checks it).
+  name      String   @db.VarChar(80)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  docs      Doc[]
+
+  @@index([userId])
 }
 
 /// Doc.collaborators[] in Mongo (queried as 'collaborators.user' 23 times).
@@ -1213,6 +1235,11 @@ enum AgentEditKind {
   /// A time entry an agent corrected (Undo puts the old values back) or removed (Undo brings it back with its id).
   session_update
   session_delete
+  /// DOC_FOLDERS_PLAN §4.3: a folder of docs an agent made (Undo deletes it), renamed (Undo puts the old name back) or
+  /// deleted (Undo makes it again with its id and puts its docs back).
+  folder_create
+  folder_update
+  folder_delete
 }
 
 /// TOOL_ACCESS_PLAN §6.5: tool calls on the MCP doors, counted per day. No user, no arguments, no text: the product's

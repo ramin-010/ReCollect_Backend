@@ -50,6 +50,8 @@ export const docListSelect = {
     parentId: true,
     position: true,
     trashedWithId: true,
+    // DOC_FOLDERS_PLAN §4.2: the owner's folder (sent to the owner only).
+    folderId: true,
     user: { select: userSummarySelect },
     collaborators: {
         select: { userId: true, role: true, addedAt: true, user: { select: userSummarySelect } },
@@ -134,6 +136,9 @@ export interface DocListItemJson {
     parentId: string | null;
     position: number;
     trashedWithId: string | null;
+    /** DOC_FOLDERS_PLAN §4.2: the folder it sits in when the viewer owns it; null for none, and always for a doc shared
+     *  with them (F4: a folder is private to its owner). */
+    folderId: string | null;
     previewState: string | null;
     isPinned: boolean;
     isArchived: boolean;
@@ -158,6 +163,7 @@ export function serializeDocListItem(doc: DocListRow, role: DocRoleJson): DocLis
         parentId: doc.parentId,
         position: doc.position,
         trashedWithId: doc.trashedWithId,
+        folderId: role === 'owner' ? doc.folderId : null,
         previewState: doc.previewState,
         isPinned: doc.isPinned,
         isArchived: doc.isArchived,

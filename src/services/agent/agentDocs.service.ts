@@ -318,8 +318,9 @@ interface DocUpdateUndo {
     moved?: { topicId: string; subjectId: string; sortOrder: number | null };
     /** A planned topic the doc became the note of. */
     attached?: TopicBeforeAttach;
-    /** A move (DOC_PAGES_PLAN §3.4): Undo puts it back while it is still where the move put it. */
-    parent?: { from: { parentId: string | null; position: number }; to: { parentId: string | null } };
+    /** A move (DOC_PAGES_PLAN §3.4): Undo puts it back while it is still where the move put it. Rows since
+     *  DOC_FOLDERS_PLAN carry the folder on both sides (older rows have none). */
+    parent?: { from: { parentId: string | null; position: number; folderId?: string | null }; to: { parentId: string | null; folderId?: string | null } };
 }
 
 /** The doc's title, live: an open editor shows it at once; the store copies it to the row. */
@@ -361,7 +362,7 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
         const parentId = input.parentId !== undefined ? input.parentId : row.parentId;
         if (input.parentId === undefined && !parentId) throw new ErrorResponse(400, '`after` orders the pages inside a doc, and this one is at the top level: give parentId too');
         moved = await moveDoc(userId, docId, { parentId, ...(input.after !== undefined ? { after: input.after } : {}) });
-        undo.parent = { from: moved.before, to: { parentId: moved.after.parentId } };
+        undo.parent = { from: moved.before, to: { parentId: moved.after.parentId, folderId: moved.after.folderId } };
         const into = quoted(moved.parentTitle?.trim() || 'Untitled');
         parts.push(!moved.after.parentId ? 'moved it to the top level' : moved.before.parentId === moved.after.parentId ? `moved it to a new place among the pages of ${into}` : `moved it inside ${into}`);
     }
@@ -435,15 +436,19 @@ export async function undoDocUpdate(userId: string, edit: Pick<AgentEdit, 'docId
         }
     }
     // A move goes back while the doc is still where it put it; with its old parent gone or in the trash, to the top.
-    const parent = data['parent'] as { from?: { parentId?: unknown; position?: unknown }; to?: { parentId?: unknown } } | undefined;
+    const parent = data['parent'] as { from?: { parentId?: unknown; position?: unknown; folderId?: unknown }; to?: { parentId?: unknown; folderId?: unknown } } | undefined;
     if (parent?.from && parent.to) {
         const to = typeof parent.to.parentId === 'string' ? parent.to.parentId : null;
         const from = typeof parent.from.parentId === 'string' ? parent.from.parentId : null;
-        const row = await prisma.doc.findUnique({ where: { id: edit.docId }, select: { parentId: true, userId: true, trashedAt: true } });
-        if (row && row.userId === userId && !row.trashedAt && row.parentId === to) {
+        // DOC_FOLDERS_PLAN §4.2: "where it put it" includes the folder (rows before folders carry none: not checked).
+        const toFolder = parent.to.folderId === undefined ? undefined : typeof parent.to.folderId === 'string' ? parent.to.folderId : null;
+        const row = await prisma.doc.findUnique({ where: { id: edit.docId }, select: { parentId: true, userId: true, trashedAt: true, folderId: true } });
+        if (row && row.userId === userId && !row.trashedAt && row.parentId === to && (toFolder === undefined || row.folderId === toFolder)) {
             const old = from ? await prisma.doc.findUnique({ where: { id: from }, select: { trashedAt: true } }) : null;
             const back = old && !old.trashedAt ? from : null;
-            await moveDoc(userId, edit.docId, { parentId: back });
+            // Back at the top level: into the folder it was in, while that folder is still there.
+            const fromFolder = !back && typeof parent.from.folderId === 'string' ? await prisma.docFolder.findFirst({ where: { id: parent.from.folderId, userId }, select: { id: true } }) : null;
+            await moveDoc(userId, edit.docId, { parentId: back, ...(fromFolder ? { folderId: fromFolder.id } : {}) });
             if (back && typeof parent.from.position === 'number') await placeAt(edit.docId, { parentId: back, position: parent.from.position });
         }
     }

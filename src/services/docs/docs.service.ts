@@ -7,6 +7,7 @@
 //   - $push / $pull on cloudImages       → atomic SQL on the Json column (appendDocCloudImage, removeDocCloudImages)
 // Permission rules live in ./docPermissions.ts.
 import { assertParentForNewPage, moveDoc, nextPosition } from './docTree.service';
+import { ownFolder } from './docFolders.service';
 import type { Prisma } from '@prisma/client';
 import type { StateBytes } from './docState';
 import { prisma, type DbClient } from '../../db/prisma';
@@ -104,6 +105,8 @@ export interface CreateDocInput {
     content?: unknown;
     /** DOC_PAGES_PLAN: a page inside this doc (the user's own, not in the trash). */
     parentId?: string | null | undefined;
+    /** DOC_FOLDERS_PLAN §4.2: a top-level doc in this folder of theirs (400 with a parent). */
+    folderId?: string | null | undefined;
 }
 
 /**
@@ -111,6 +114,7 @@ export interface CreateDocInput {
  * starts with it as blocks; without, it is empty (the editor makes its first block).
  */
 export async function createDoc(userId: string, input: CreateDocInput, db: DbClient = prisma): Promise<DocRow> {
+    if (input.parentId && input.folderId) throw new ErrorResponse(400, 'A page sits inside its doc, not in a folder: send parentId or folderId, not both');
     const title = normalizeDocTitle(input.title || 'Untitled');
     let yjsState: StateBytes | null = null;
     if (input.content !== undefined && input.content !== null) {
@@ -123,6 +127,7 @@ export async function createDoc(userId: string, input: CreateDocInput, db: DbCli
     }
     // DOC_PAGES_PLAN §3.2: a page inside a doc of theirs goes after its last page, shared with the same people (D6).
     const parent = input.parentId ? await assertParentForNewPage(userId, input.parentId, db) : null;
+    const folder = input.folderId ? await ownFolder(userId, input.folderId, db) : null;
     const created = await db.doc.create({
         data: {
             userId,
@@ -130,6 +135,7 @@ export async function createDoc(userId: string, input: CreateDocInput, db: DbCli
             cloudImages: [],
             ...(yjsState ? { yjsState, previewState: generatePreviewState(yjsState) } : {}),
             ...(parent ? { parentId: parent.id, position: await nextPosition(parent.id, db) } : {}),
+            ...(folder ? { folderId: folder.id } : {}),
         },
     });
     if (!parent) return { ...created, collaborators: [] };
@@ -147,6 +153,9 @@ export interface UpdateDocMetaInput {
     parentId?: string | null | undefined;
     /** With a parent: after this page of it, or 'start'. Alone: a new place among its own parent's pages. */
     after?: string | undefined;
+    /** DOC_FOLDERS_PLAN §4.2: file it in this folder of theirs, or null: in no folder. Either one, without a parent,
+     *  moves it to the top level (a page is lifted out first), in the same move; owner only. */
+    folderId?: string | null | undefined;
 }
 
 /**
@@ -163,7 +172,7 @@ export async function updateDocMeta(
     if (!doc) throw new ErrorResponse(404, 'Doc not found');
 
     const role = getDocRole(doc, userId);
-    const moving = input.parentId !== undefined || input.after !== undefined;
+    const moving = input.parentId !== undefined || input.after !== undefined || input.folderId !== undefined;
     if (moving && role !== 'owner') throw new ErrorResponse(403, 'Only the owner can move a doc');
     if (role !== 'owner') {
         if (input.title !== undefined || input.isPinned !== undefined || input.isArchived !== undefined) {
@@ -184,9 +193,15 @@ export async function updateDocMeta(
     const fields = input.title !== undefined || input.isPinned !== undefined || input.isArchived !== undefined || input.coverImage !== undefined;
     if (fields || !moving) await db.doc.update({ where: { id: docId }, data, select: { id: true } });
     if (moving) {
-        const parentId = input.parentId !== undefined ? input.parentId || null : doc.parentId;
-        if (input.parentId === undefined && !parentId) throw new ErrorResponse(400, '`after` orders the pages inside a doc: this one is at the top level');
-        await moveDoc(userId, docId, { parentId, ...(input.after !== undefined ? { after: input.after } : {}) });
+        // A folder (or none) named without a parent means the top level: folders hold top-level docs (F3).
+        const filing = input.folderId !== undefined;
+        const parentId = input.parentId !== undefined ? input.parentId || null : filing ? null : doc.parentId;
+        if (input.parentId === undefined && !filing && !parentId) throw new ErrorResponse(400, '`after` orders the pages inside a doc: this one is at the top level');
+        await moveDoc(userId, docId, {
+            parentId,
+            ...(input.after !== undefined ? { after: input.after } : {}),
+            ...(filing ? { folderId: input.folderId || null } : {}),
+        });
     }
     return loadDocRow(docId, db);
 }

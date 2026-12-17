@@ -21,6 +21,7 @@ import todoRoutes from './routers/todo.routes';
 import workspaceTodoRoutes from './routers/workspaceTodo.routes';
 import userRoutes from './routers/user.routes'
 import docRoutes from './routers/doc.routes';
+import docFolderRoutes from './routers/docFolder.routes';
 import docAiRoutes from './routers/docAi.routes';
 import taskAiRoutes from './routers/taskAi.routes';
 import uploadRoutes from './routers/upload.routes';
@@ -166,6 +167,8 @@ export function createApp(): Application {
     app.use('/api/oauth', consentRouter);
 
     app.use('/api/docs', docRoutes);
+    // DOC_FOLDERS_PLAN §4.1: folders in the docs list (cookie only).
+    app.use('/api/doc-folders', docFolderRoutes);
     app.use('/api/docs/ai', docAiRoutes);
     app.use('/api/todos/ai', taskAiRoutes);
     app.use('/api/collab/upload', uploadRoutes);

@@ -32,6 +32,8 @@ export const createDoc = async (req: Request, res: Response, next: NextFunction)
       content: body.content,
       // DOC_PAGES_PLAN: a page inside a doc of theirs.
       parentId: readOptionalString(body.parentId, 'parentId'),
+      // DOC_FOLDERS_PLAN §4.2: or a top-level doc in a folder of theirs.
+      folderId: readOptionalString(body.folderId, 'folderId'),
     });
 
     res.status(201).json({
@@ -95,6 +97,8 @@ export const updateDoc = async (req: Request, res: Response, next: NextFunction)
       // DOC_PAGES_PLAN §3.3: move it inside a doc (null: the top level), after one of its pages or at the 'start'.
       parentId: readOptionalString(body.parentId, 'parentId'),
       after: readOptionalString(body.after, 'after') ?? undefined,
+      // DOC_FOLDERS_PLAN §4.2: file it in a folder (null: out of its folder), at the top level.
+      folderId: readOptionalString(body.folderId, 'folderId'),
     });
 
     res.status(200).json({

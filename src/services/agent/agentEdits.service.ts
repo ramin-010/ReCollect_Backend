@@ -350,7 +350,16 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
     revision_uncomplete: ({ userId, id, now }) => undoRevisionUncomplete(userId, id, now),
     session_update: ({ userId, id, data }) => undoSessionUpdate(userId, id, data),
     session_delete: ({ userId, id, data }) => undoSessionDelete(userId, id, data),
+    // DOC_FOLDERS_PLAN: the folder kinds came with stage 1's migration; no route writes them until stage 3, which
+    // replaces these with the real Undo (§4.3).
+    folder_create: notYetUndoable,
+    folder_update: notYetUndoable,
+    folder_delete: notYetUndoable,
 };
+
+async function notYetUndoable(): Promise<void> {
+    throw new ErrorResponse(409, 'This edit cannot be undone');
+}
 
 async function performUndo(userId: string, edit: AgentEdit, now: Date): Promise<void> {
     const undo = UNDO[edit.kind];

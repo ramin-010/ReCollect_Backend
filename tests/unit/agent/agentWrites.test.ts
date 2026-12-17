@@ -10,6 +10,9 @@ import { LOGGED, SELF_LOGGED, TOKEN_ROUTES } from '../../../src/services/apiToke
 
 const writes = TOKEN_ROUTES.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.pattern}`);
 
+/** Kinds whose migration went ahead of their routes: DOC_FOLDERS_PLAN stage 3 adds the folder routes and empties this. */
+const AHEAD_OF_ROUTES = new Set(['folder_create', 'folder_update', 'folder_delete']);
+
 describe('agent writes are accounted for', () => {
     it('every token write is in exactly one of LOGGED and SELF_LOGGED', () => {
         const unaccounted = writes.filter((w) => !(w in LOGGED) && !(w in SELF_LOGGED));
@@ -27,7 +30,8 @@ describe('agent writes are accounted for', () => {
         const kinds = Object.values(AgentEditKind) as string[];
         expect(Object.values(LOGGED).filter((k) => !kinds.includes(k))).toEqual([]);
         const written = new Set<string>(Object.values(LOGGED));
-        expect(kinds.filter((k) => !written.has(k)), 'a kind no token route writes').toEqual([]);
+        expect(kinds.filter((k) => !written.has(k) && !AHEAD_OF_ROUTES.has(k)), 'a kind no token route writes').toEqual([]);
+        expect([...AHEAD_OF_ROUTES].filter((k) => written.has(k) || !kinds.includes(k)), 'written now (or gone): take it out of AHEAD_OF_ROUTES').toEqual([]);
     });
 
     it('each self-logged write says why', () => {
