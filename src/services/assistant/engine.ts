@@ -27,8 +27,9 @@ export const MAX_ROUNDS = 12;
 export const MAX_CHANGES = 10;
 /**
  * The tools that change a doc: its text and blocks, its title, its pages (a new doc can be a page inside it; Undo takes
- * back a doc's change too). Asked in Read (`readOnly`), they are not offered for that turn and a call to one is refused
- * in code, whatever the words say. What sits beside a doc stays: its notes, its reviews, tasks, memory.
+ * back a doc's change too), and where it sits (DOC_FOLDERS_PLAN: create_folder can file docs, delete_folder takes them
+ * out; rename_folder goes with them). Asked in Read (`readOnly`), they are not offered for that turn and a call to one is
+ * refused in code, whatever the words say. What sits beside a doc stays: its notes, its reviews, tasks, memory.
  */
 export const DOC_WRITE_TOOLS: ReadonlySet<string> = new Set([
     'create_doc',
@@ -44,6 +45,9 @@ export const DOC_WRITE_TOOLS: ReadonlySet<string> = new Set([
     'delete_blocks',
     'edit_doc_part',
     'move_doc',
+    'create_folder',
+    'rename_folder',
+    'delete_folder',
     'trash_doc',
     'restore_doc',
     'undo_edit',
