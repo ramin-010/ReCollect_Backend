@@ -24,7 +24,7 @@ import ErrorResponse from '../../utils/errorResponse';
 import { generatePreviewState } from '../../utils/previewUtils';
 import { canvasIdsIn, giveCanvasIds, liveCanvasTarget, readBoard, takeCanvasData, withCanvasData, writeBoardDiff, writeBoards } from '../docs/canvas';
 import { resolveDiagrams, withCanvasIds, type CanvasReport } from '../docs/diagram/resolve';
-import { updateInPlace } from '../docs/diagram/update';
+import { canvasNodesIn, updateInPlace } from '../docs/diagram/update';
 import { canEditDoc, getDocRole } from '../docs/docPermissions';
 import { findAccessibleDoc, normalizeDocTitle } from '../docs/docs.service';
 import { searchDocs } from '../docs/docSearch.service';
@@ -134,6 +134,7 @@ export async function readDocForAgent(userId: string, docId: string) {
     const notes = topic || lesson ? await prisma.capture.count({ where: { userId, topicId: topic?.id ?? lesson!.topicId } }) : 0;
     // DOC_PAGES_PLAN §3.4: where it sits (the docs above it they can open) and the pages inside it.
     const [path, pages] = await Promise.all([trailFor(doc.id, userId), pagesOf(doc.id, userId)]);
+    const drawingIds = canvasNodesIn(json).filter(n => n.attrs?.notebookDrawing).map(n => String(n.attrs?.canvasId));
     return {
         id: doc.id,
         title,
@@ -141,6 +142,7 @@ export async function readDocForAgent(userId: string, docId: string) {
         pages: pages.map((p) => ({ id: p.id, title: p.title, pages: p.pages })),
         lesson: lesson ? { docId: lesson.docId, title: lesson.title } : null,
         markdown: docJsonToMarkdown(json),
+        ...(drawingIds.length ? { drawingIds } : {}),
         subject,
         topicId: topic?.id ?? null,
         updatedAt: doc.updatedAt,

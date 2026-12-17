@@ -1019,13 +1019,13 @@ export function parseCanvasFence(text: string): { height: number; board: Board }
 // ─── Where boards live: the Y.Doc's root maps ─────────────────────────
 
 const ROOT_PREFIX = 'canvas:';
-const ROOT_NAME = /^canvas:(.+):(nodes|edges)$/;
+const ROOT_NAME = /^canvas:(.+):(nodes|edges|drawing)$/;
 
 export function canvasMapNames(canvasId: string): { nodes: string; edges: string } {
     return { nodes: `${ROOT_PREFIX}${canvasId}:nodes`, edges: `${ROOT_PREFIX}${canvasId}:edges` };
 }
 
-/** 'canvas:<id>:nodes' / ':edges' → the canvas id, else null. */
+/** A board or notebook drawing root → the canvas id, else null. */
 export function canvasIdOfRoot(name: string): string | null {
     return ROOT_NAME.exec(name)?.[1] ?? null;
 }
@@ -1130,7 +1130,7 @@ export function copyCanvasMaps(from: Y.Doc, to: Y.Doc, canvasIds: Iterable<strin
     to.transact(() => {
         for (const canvasId of canvasIds) {
             const names = canvasMapNames(canvasId);
-            for (const name of [names.nodes, names.edges]) {
+            for (const name of [names.nodes, names.edges, `canvas:${canvasId}:drawing`]) {
                 const entries = rootEntries(from, name);
                 if (entries.length > 0 || to.share.has(name)) syncMap(to.getMap(name), new Map(entries));
             }
@@ -1313,7 +1313,10 @@ export function withCanvasData<T extends JSONContent>(json: T, ydoc: Y.Doc): T {
             let data = typeof id === 'string' && id ? readBoard(ydoc, id) : emptyBoard();
             // A board carried in the element itself (should never be stored, but keep what is there).
             if (isEmptyBoard(data) && isObj(attrs['data'])) data = coerceBoard(attrs['data']);
-            return { ...node, attrs: { ...attrs, data } };
+            // Mark the editable ink without copying its scene or either PNG into Markdown or search.
+            const ink = typeof id === 'string' && ydoc.share.has(`canvas:${id}:drawing`)
+                && ydoc.getMap(`canvas:${id}:drawing`).has('snapshot');
+            return { ...node, attrs: { ...attrs, data, ...(ink ? { notebookDrawing: true } : {}) } };
         }
         return Array.isArray(node.content) ? { ...node, content: node.content.map(visit) } : node;
     };

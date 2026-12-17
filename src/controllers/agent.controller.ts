@@ -24,6 +24,7 @@ import {
 } from '../services/agent/agentDocs.service';
 import { EDITS_LIMIT_MAX, listAgentEdits, markAgentEditsSeen, takeBackAgentEdit, undoAgentEdit } from '../services/agent/agentEdits.service';
 import { previewCanvasForAgent, updateCanvasForAgent } from '../services/agent/agentCanvas.service';
+import { drawForAgent, inkRequest } from '../services/agent/agentDrawing.service';
 import { handler, ok, param, parse, zId } from './learning/common';
 
 /** Agent Markdown is capped (a doc this long is a mistake, and it is held in memory twice). */
@@ -160,6 +161,12 @@ const updateCanvasSchema = z
 
 /** POST /api/agent/docs/:id/canvas/:canvasId {diagram} | {add?, remove?, rename?} → { id, canvasId, editId, canvases: [report] } */
 export const updateCanvas = handler(async (req, res) => {
+    if (req.body?.drawing !== undefined) {
+        const id = param(req, 'canvasId');
+        const target = id === 'new' ? id : parse(zCanvasId, id);
+        ok(res, await drawForAgent(agentActor(req), param(req, 'id'), target, parse(inkRequest, req.body)));
+        return;
+    }
     const input = parse(updateCanvasSchema, req.body);
     const canvasId = parse(zCanvasId, param(req, 'canvasId'));
     ok(res, await updateCanvasForAgent(agentActor(req), param(req, 'id'), canvasId, input));

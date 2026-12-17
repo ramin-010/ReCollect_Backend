@@ -6,6 +6,7 @@
 // An update is an edited fence by another road: the board printed in the text form, the change
 // applied (a whole new diagram, or add / remove / rename), then parse, ELK, and a merge that keeps
 // what the user arranged, written as a diff in one live change (logged; Undo takes it back exactly).
+import { drawingPreview, inkSnapshot } from './agentDrawing.service';
 import type { JSONContent } from '@tiptap/core';
 import ErrorResponse from '../../utils/errorResponse';
 import { canvasHeight, coerceBoard, isJsonCanvasText, readBoard, writeBoardDiff } from '../docs/canvas';
@@ -89,6 +90,7 @@ export async function updateCanvasForAgent(actor: AgentActor, docId: string, can
         // the old fragment's copy is frozen since the switch.
         const element = (hasBlocks(live.doc) ? findCanvasElement(live.doc.getXmlFragment(BLOCKS_FRAGMENT), canvasId) : null) ?? findCanvasElement(live.fragment, canvasId);
         if (!element) throw canvasNotFound(json, canvasId);
+        if (inkSnapshot(live.doc, canvasId)) throw new ErrorResponse(409, 'Use preview_diagram and drawing operations for this notebook canvas');
         const oldHeight = canvasHeight(element.getAttribute('height'));
         const request = { height: graph.height, notes: graph.notes, direction: graph.direction, laidDirection: laid.direction };
         const merged = mergedCanvas(readBoard(live.doc, canvasId), laid.board, request, oldHeight, { relayout: input.relayout === true });
@@ -118,11 +120,14 @@ export async function previewCanvasForAgent(userId: string, docId: string, canva
     const canvases = canvasNodesIn(json);
     const node = canvasId ? canvases.find((n) => n.attrs?.['canvasId'] === canvasId) : canvases[0];
     if (!node) throw canvasNotFound(json, canvasId ?? null);
+    const id = String(node.attrs?.['canvasId'] ?? '');
+    const { revision, drawing } = drawingPreview(doc, id, theme);
+    if (drawing) return { ...drawing, revision, report: { ...canvasReport(coerceBoard(node.attrs?.['data']), canvasHeight(node.attrs?.['height'])), canvasId: id } };
     const board = coerceBoard(node.attrs?.['data']);
     const { svg, width, height } = boardToSvg(board, theme);
     const png = svgToPng(svg, width, height, 2, PREVIEW_MAX_SIDE);
-    const id = String(node.attrs?.['canvasId'] ?? '');
     return {
+        revision,
         canvasId: id,
         width: png.width,
         height: png.height,

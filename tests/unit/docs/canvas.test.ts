@@ -13,6 +13,7 @@ import {
     canvasRootsTouched,
     canvasTexts,
     coerceBoard,
+    copyCanvasMaps,
     fittedCanvasHeight,
     giveCanvasIds,
     isCanvasId,
@@ -31,6 +32,23 @@ import { resolveDiagrams } from '../../../src/services/docs/diagram/resolve';
 import { docJsonToMarkdown, markdownToBlocks, markdownToDocJson, yjsStateToMarkdown } from '../../../src/services/docs/markdown/docMarkdown';
 import { docJsonToYjsState, getDocSchema, yjsStateToDocJson } from '../../../src/services/docs/docContent';
 import ErrorResponse from '../../../src/utils/errorResponse';
+
+it('copies only the requested notebook drawing, including its editable scene', () => {
+    const from = new Y.Doc();
+    const to = new Y.Doc();
+    const id = newCanvasId();
+    const key = `canvas:${id}:drawing`;
+    const hidden = `canvas:${newCanvasId()}:drawing`;
+    const value = { version: 1, scene: { store: { stroke: [1, 2] } }, light: 'png', dark: 'png' };
+    from.getMap(key).set('snapshot', value);
+    from.getMap(hidden).set('snapshot', value);
+    copyCanvasMaps(from, to, [id]);
+    expect(canvasIdOfRoot(key)).toBe(id);
+    expect(to.getMap(key).get('snapshot')).toEqual(value);
+    expect(to.share.has(hidden)).toBe(false);
+    from.destroy();
+    to.destroy();
+});
 
 /** The 400 message normalizeBoard (or the call) throws. */
 function error400(run: () => unknown): string {
