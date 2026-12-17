@@ -48,7 +48,7 @@ async function main() {
         }
         console.log('hook.log:', log.trim() || '(empty)');
         if (!row) process.exitCode = 1;
-        if (row) await prisma.workSession.delete({ where: { userId_key: { userId: user.id, key: row.key } } });
+        if (row) await prisma.workSession.delete({ where: { userId_key: { userId: user.id, key: `cc_${id}` } } });
     } finally {
         await revokeApiToken(user.id, created._id).catch(() => undefined);
         rmSync(home, { recursive: true, force: true });

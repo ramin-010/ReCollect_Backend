@@ -29,8 +29,8 @@ const signals = (over: Partial<BuddySignals> = {}): BuddySignals => ({
     today: { day: '2026-11-17', weekday: 'Tuesday', time: '04:10', isSunday: false },
     now: { reviewsLeft: 3, reviewMinutes: 21, reviewsDone: 0, tasksDueToday: 1, tasksOverdue: 0, focus: [{ text: 'Two sliding-window mediums', done: false }] },
     days: [
-        { day: '2026-11-16', minutes: { build: 410, study: 35 }, sessions: 5, firstStart: '09:10', lastEnd: '01:40', lateNight: true, reviewsDone: 0, tasksDone: 1 },
-        { day: '2026-11-15', minutes: { build: 300 }, sessions: 4, firstStart: '10:00', lastEnd: '23:20', lateNight: false, reviewsDone: 2, tasksDone: 0 },
+        { day: '2026-11-16', minutes: { build: 410, study: 35 }, total: 445, sessions: 5, firstStart: '09:10', lastEnd: '01:40', lateNight: true, reviewsDone: 0, tasksDone: 1 },
+        { day: '2026-11-15', minutes: { build: 300 }, total: 300, sessions: 4, firstStart: '10:00', lastEnd: '23:20', lateNight: false, reviewsDone: 2, tasksDone: 0 },
     ],
     week: { minutes: 745, minutesBefore: 520, activeDays: 6, activeDaysBefore: 5, lateNights: 3, reviewsDone: 9, tasksDone: 4 },
     partOfDay: { morning: 90, afternoon: 200, evening: 255, night: 200 },

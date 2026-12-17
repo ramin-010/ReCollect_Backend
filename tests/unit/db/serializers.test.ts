@@ -23,6 +23,7 @@ const userRow = {
     globalStreakBeforeCredit: null,
     learningRolledOverDay: null,
     dailyBudgetMin: 25,
+    revisionSchedule: null,
     leetcodeUser: null,
     leetcodeSyncedAt: null,
     progressIncludesWork: false,

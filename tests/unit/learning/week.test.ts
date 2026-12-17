@@ -5,6 +5,8 @@ import { weekProposals } from '../../../src/services/learningDb/suggestions.serv
 import type { DayString } from '../../../src/services/learning';
 
 const d = (s: string) => s as DayString;
+/** A session typed in the app (no end): its minutes are added as they are. */
+const typed = { startedAt: new Date('2026-11-16T09:00:00Z'), endedAt: null };
 
 describe('weeks', () => {
     it('Monday to Sunday; the review plans next week on Sunday, this week on other days', () => {
@@ -19,9 +21,9 @@ describe('weeks', () => {
     it('counts: practice sessions, minutes, topics finished, in a subject or project; capped at the amount', () => {
         const activity = {
             sessions: [
-                { kind: 'practice' as const, minutes: 20, subjectId: 'dsa', projectId: null, area: 'personal' as const },
-                { kind: 'practice' as const, minutes: 30, subjectId: 'sd', projectId: null, area: 'personal' as const },
-                { kind: 'build' as const, minutes: 90, subjectId: null, projectId: 'p1', area: 'personal' as const },
+                { kind: 'practice' as const, minutes: 20, subjectId: 'dsa', projectId: null, area: 'personal' as const, ...typed },
+                { kind: 'practice' as const, minutes: 30, subjectId: 'sd', projectId: null, area: 'personal' as const, ...typed },
+                { kind: 'build' as const, minutes: 90, subjectId: null, projectId: 'p1', area: 'personal' as const, ...typed },
             ],
             topicsDone: [{ subjectId: 'dsa' }, { subjectId: 'dsa' }, { subjectId: 'sd' }],
             lens: 'personal' as const,
@@ -36,8 +38,8 @@ describe('weeks', () => {
 
     it('PERSONAL_OFFICE_PLAN: a target on no folder counts what counts as progress; one on a work folder counts that folder', () => {
         const sessions = [
-            { kind: 'build' as const, minutes: 60, subjectId: null, projectId: 'mine', area: 'personal' as const },
-            { kind: 'build' as const, minutes: 300, subjectId: null, projectId: 'erp', area: 'work' as const },
+            { kind: 'build' as const, minutes: 60, subjectId: null, projectId: 'mine', area: 'personal' as const, ...typed },
+            { kind: 'build' as const, minutes: 300, subjectId: null, projectId: 'erp', area: 'work' as const, ...typed },
         ];
         const minutes = (lens: 'personal' | 'all', projectId: string | null = null) =>
             countProgress({ measure: 'minutes', amount: 1000, subjectId: null, projectId }, { sessions, topicsDone: [], lens })?.done;

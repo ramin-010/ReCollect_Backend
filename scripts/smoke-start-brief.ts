@@ -30,7 +30,7 @@ async function main() {
         path.join(home, 'open', `${stale}.json`),
         JSON.stringify({ key: `cc_${stale}`, sessionId: stale, cwd: project, project: 'smoke-start', startedAt: stamps[0], stamps, prompts: 6, heads: [] })
     );
-    const env = { ...process.env, KAAGA_HOOKS_HOME: home };
+    const env: NodeJS.ProcessEnv = { ...process.env, KAAGA_HOOKS_HOME: home };
     delete env['KAAGA_HOOKS_SWEEP'];
     const id = `smoke${Date.now().toString(36)}`;
     try {
@@ -48,7 +48,7 @@ async function main() {
         }
         console.log('stale chat closed by the detached sweep:', row ? `${row.minutes} min` : 'NO (waited 20 s)');
         if (!out.includes(`key cc_${id}`) || !row) process.exitCode = 1;
-        if (row) await prisma.workSession.delete({ where: { userId_key: { userId: user.id, key: row.key } } });
+        if (row) await prisma.workSession.delete({ where: { userId_key: { userId: user.id, key: `cc_${stale}` } } });
         await prisma.project.deleteMany({ where: { userId: user.id, key: 'smoke-start' } });
     } finally {
         await revokeApiToken(user.id, created._id).catch(() => undefined);

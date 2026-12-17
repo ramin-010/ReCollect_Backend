@@ -27,7 +27,9 @@ describe('pathPace', () => {
 describe('weeks and minutes', () => {
     it('Monday weeks, oldest first, minutes per kind', () => {
         expect(mondayOf(d('2026-11-15'))).toBe('2026-11-09');
-        const w = weeklyMinutes([{ day: d('2026-11-10'), kind: 'study', minutes: 40 }, { day: d('2026-11-02'), kind: 'build', minutes: 90 }, { day: d('2026-09-01'), kind: 'study', minutes: 10 }], d('2026-11-14'), 3);
+        // Rows typed in the app (no end): their minutes are added as they are.
+        const typed = { startedAt: new Date('2026-09-01T00:00:00Z'), endedAt: null };
+        const w = weeklyMinutes([{ day: d('2026-11-10'), kind: 'study', minutes: 40, ...typed }, { day: d('2026-11-02'), kind: 'build', minutes: 90, ...typed }, { day: d('2026-09-01'), kind: 'study', minutes: 10, ...typed }], d('2026-11-14'), 3);
         expect(w.map((x) => x.weekStart)).toEqual(['2026-10-26', '2026-11-02', '2026-11-09']);
         expect(w[1]!.minutes.build).toBe(90);
         expect(w[2]!.minutes.study).toBe(40);

@@ -21,7 +21,7 @@ async function main() {
     const project = `${root}/work/smoke-worker`;
     mkdirSync(project, { recursive: true });
     writeFileSync(path.join(home, 'hooks.json'), JSON.stringify({ url: URL, token: created.token, allow: [`${root}/work/`], brief: false }));
-    const env = { ...process.env, KAAGA_HOOKS_HOME: home, KAAGA_HOOKS_MIN_MINUTES: '0' };
+    const env: NodeJS.ProcessEnv = { ...process.env, KAAGA_HOOKS_HOME: home, KAAGA_HOOKS_MIN_MINUTES: '0' };
     delete env['KAAGA_HOOKS_SYNC'];
     const id = `smoke${Date.now().toString(36)}`;
     const hook = (event: string, extra: Record<string, unknown> = {}) => execFileSync(process.execPath, [HOOK, event], { input: JSON.stringify({ session_id: id, cwd: project, source: 'startup', ...extra }), env, encoding: 'utf8', timeout: 30_000 });
