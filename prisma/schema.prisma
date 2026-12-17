@@ -810,33 +810,36 @@ model Subject {
 
 /// A doc + a subject + its revisions.
 model Topic {
-  id           String      @id @default(cuid())
-  userId       String
-  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subjectId    String
-  subject      Subject     @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  /// The content. SET NULL when the doc is deleted: the topic and its revision history survive,
-  /// and POST /api/topics/:id/doc creates a fresh doc.
-  docId        String?
-  doc          Doc?        @relation(fields: [docId], references: [id], onDelete: SetNull)
+  id              String      @id @default(cuid())
+  userId          String
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subjectId       String
+  subject         Subject     @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  /// The content. A doc deleted for good takes its owner's topic with it (the trash fix, 12-18); SET NULL keeps
+  /// another person's topic on a shared doc, with its revision history (POST /api/topics/:id/doc creates a fresh doc).
+  docId           String?
+  doc             Doc?        @relation(fields: [docId], references: [id], onDelete: SetNull)
   /// Shown only when there is no doc (otherwise doc.title).
-  title        String
+  title           String
   /// Revise's per-subject Tag rows, as names.
-  tags         String[]    @default([])
-  sortOrder    Float?
+  tags            String[]    @default([])
+  sortOrder       Float?
   /// Where it is on its subject's path (BUDDY_PLAN B1). Existing topics were learned: done.
-  status       TopicStatus @default(done)
-  startedAt    DateTime?
-  doneAt       DateTime?
+  status          TopicStatus @default(done)
+  startedAt       DateTime?
+  doneAt          DateTime?
   /// What to do next on it, written by an agent (at most 300 characters).
-  nextStep     String?     @db.VarChar(300)
-  isArchived   Boolean     @default(false)
+  nextStep        String?     @db.VarChar(300)
+  isArchived      Boolean     @default(false)
+  /// Archived because its doc went to the trash (the trash fix, 12-18): off the path, the counts and Today while
+  /// the doc can come back. Restoring the doc clears exactly these; deleting it for good deletes the topic.
+  archivedByTrash Boolean     @default(false)
   /// Imported topics only: Revise canvasData verbatim, for a later read-only canvas view. Never edited.
-  legacyCanvas Json?
+  legacyCanvas    Json?
   /// REVISION_SCHEDULE_PLAN §2 (12-05): the rule its coming reviews were made from. Null = 1, 3, 7, 21.
-  schedule     Json?
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
+  schedule        Json?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 
   revisions   Revision[]
   captures    Capture[]

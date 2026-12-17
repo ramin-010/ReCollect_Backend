@@ -15,7 +15,7 @@ import {
 import { LearningError } from '../learning/errors';
 import { notFound } from '../learning/http';
 import { captureTitle, topicTitle } from '../../db/serializers/learning';
-import { dayRange, fromDbDay, globalStreakOf, loadLearningContext, toDbDay, toEngineDebrief, toEngineSlot } from './common';
+import { dayRange, fromDbDay, globalStreakOf, LIVE_REVIEWS, loadLearningContext, toDbDay, toEngineDebrief, toEngineSlot } from './common';
 
 // ─── #28 Weekly goal shift ─────────────────────────────────────────────
 
@@ -56,7 +56,7 @@ export async function mentorExport(userId: string, from: DayString, to: DayStrin
         }),
         prisma.dayDebrief.findMany({ where: { userId, date: range } }),
         prisma.revision.findMany({
-            where: { userId, OR: [{ status: 'pending' }, { status: 'done', completedAt: completedIn }] },
+            where: { userId, OR: [{ status: 'pending' }, { status: 'done', completedAt: completedIn }], AND: [LIVE_REVIEWS] },
             include: {
                 topic: { select: { title: true, doc: { select: { title: true } }, subject: { select: { name: true } } } },
                 capture: { select: { title: true, content: true, subject: { select: { name: true } } } },

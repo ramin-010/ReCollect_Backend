@@ -10,6 +10,11 @@
 // and restoring it brings back the same set; a page already in the trash on its own stays there. A page restored alone
 // while the doc above it is still in the trash comes back at the top level. The trash lists the docs trashed
 // themselves, each with how many pages went with it.
+//
+// The trash fix (12-18, his bug: "trashing a doc leaves its topic row on the course path"): the owner's topics of the
+// docs that go are archived with them (isArchived, marked archivedByTrash), so they leave the path, the counts and
+// Today while their reviews wait as they are; restoring the doc clears exactly those marks, and deleting it for good
+// deletes them (deleteOrLeaveDoc). Another person's topic on a shared doc is left as it was.
 import cron from 'node-cron';
 import { prisma, type DbClient } from '../../db/prisma';
 import { descendantsOf, lockTrees } from './docTree.service';
@@ -56,6 +61,11 @@ export async function trashDoc(userId: string, docId: string, now: Date = new Da
         if (changed > 0) {
             const inside = (await descendantsOf(docId, tx)).map((r) => r.id);
             if (inside.length) pages = await tx.$executeRaw`UPDATE "Doc" SET "trashedAt" = ${now}, "trashedWithId" = ${docId} WHERE "id" = ANY(${inside}::text[]) AND "trashedAt" IS NULL`;
+            // Its topics and those of the pages that went with it leave their paths (raw SQL: updatedAt stays). A topic
+            // archived already is not marked, so a restore leaves it archived.
+            await tx.$executeRaw`UPDATE "Topic" SET "isArchived" = true, "archivedByTrash" = true
+                WHERE "userId" = ${userId} AND NOT "isArchived"
+                AND ("docId" = ${docId} OR "docId" IN (SELECT "id" FROM "Doc" WHERE "trashedWithId" = ${docId}))`;
         }
         return { ...(await stateOf(docId, tx)), changed: changed > 0, pages };
     });
@@ -78,6 +88,10 @@ export async function restoreDoc(userId: string, docId: string): Promise<TrashSt
             : (await tx.doc.findMany({ where: { trashedWithId: docId }, select: { id: true } })).map((r) => r.id);
         await tx.$executeRaw`UPDATE "Doc" SET "trashedAt" = NULL, "trashedWithId" = NULL WHERE "id" = ${docId}`;
         const pages = set.length ? await tx.$executeRaw`UPDATE "Doc" SET "trashedAt" = NULL, "trashedWithId" = NULL WHERE "id" = ANY(${set}::text[])` : 0;
+        // The topics the trash archived come back to their paths with their reviews as they were.
+        const back = [docId, ...set];
+        await tx.$executeRaw`UPDATE "Topic" SET "isArchived" = false, "archivedByTrash" = false
+            WHERE "userId" = ${userId} AND "archivedByTrash" AND "docId" = ANY(${back}::text[])`;
         let detached = false;
         if (row.parentId) {
             const parent = await tx.doc.findUnique({ where: { id: row.parentId }, select: { trashedAt: true } });

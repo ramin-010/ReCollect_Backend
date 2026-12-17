@@ -45,6 +45,7 @@ import {
     fromDbDay,
     globalStreakData,
     globalStreakOf,
+    LIVE_REVIEWS,
     loadLearningContext,
     lockLearningContext,
     sameStreak,
@@ -126,7 +127,7 @@ const ofSubject = (subjectId: string): Prisma.RevisionWhereInput => ({
 /** Pending revisions scheduled on or before `day` (all, or one subject's). */
 function countPendingDue(tx: TxClient, userId: string, day: DayString, subjectId?: string): Promise<number> {
     return tx.revision.count({
-        where: { userId, status: 'pending', scheduledFor: { lte: toDbDay(day) }, ...(subjectId ? ofSubject(subjectId) : {}) },
+        where: { userId, status: 'pending', scheduledFor: { lte: toDbDay(day) }, ...(subjectId ? ofSubject(subjectId) : {}), AND: [LIVE_REVIEWS] },
     });
 }
 

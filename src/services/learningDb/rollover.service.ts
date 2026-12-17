@@ -30,6 +30,7 @@ import {
     fromDbDay,
     globalStreakData,
     globalStreakOf,
+    LIVE_REVIEWS,
     loadBlockLogs,
     lockLearningContext,
     sameStreak,
@@ -110,6 +111,7 @@ async function settleStreaks(tx: TxClient, ctx: LearningContext, previous: DaySt
                 userId: ctx.user.id,
                 scheduledFor: { lt: toDbDay(today) },
                 OR: [{ status: 'pending' }, { status: 'done', completedAt: { gte: startOfDay(addDays(earliest, 1), tz) } }],
+                AND: [LIVE_REVIEWS],
             },
             select: { scheduledFor: true, status: true, completedAt: true, topicId: true, captureId: true },
         });

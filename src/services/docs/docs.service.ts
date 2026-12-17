@@ -35,6 +35,8 @@ import {
 import { accessibleDocWhere, canEditDoc, getDocRole, isDocOwner, type DocRole } from './docPermissions';
 import { docJsonToYjsState, replaceImageSrcs } from './docContent';
 import { templateDocState } from './blocks/newDocState';
+// A cycle (items.service reads docs through this file): used inside a function only, so CommonJS resolves it at call time.
+import { removeTopicKeepingNotes } from '../learningDb/items.service';
 
 /** Trim a title; an empty one is rejected with the Mongoose `required` message. */
 export function normalizeDocTitle(title: string): string {
@@ -223,9 +225,17 @@ export async function deleteOrLeaveDoc(docId: string, userId: string, db: DbClie
         const all = [{ id: doc.id, title: doc.title, cloudImages: doc.cloudImages }, ...taken];
         const images = all.flatMap((d) => readCloudImages(d.cloudImages));
         if (images.length > 0) await deleteDocCloudFiles(images);
-        // Its path topics survive (SET NULL, with their revision history); they keep the doc's last
-        // title instead of the one they were made with ("Untitled" for a doc named later).
-        for (const d of all) await db.topic.updateMany({ where: { docId: d.id }, data: { title: d.title.trim() || 'Untitled' } });
+        // The trash fix (12-18): deleted for good from the trash, a doc takes its owner's topics (archived while it was
+        // there) with their reviews and done history, as a deleted subject does; a page's notes go back to the lesson
+        // above first (R10). Another person's topic on it survives (SET NULL, with its revision history) and keeps the
+        // doc's last title instead of the one it was made with ("Untitled" for a doc named later).
+        for (const d of all) {
+            if (doc.trashedAt) {
+                const own = await db.topic.findFirst({ where: { userId, docId: d.id }, select: { id: true } });
+                if (own) await removeTopicKeepingNotes(db, userId, own.id);
+            }
+            await db.topic.updateMany({ where: { docId: d.id }, data: { title: d.title.trim() || 'Untitled' } });
+        }
         await db.doc.deleteMany({ where: { id: { in: all.map((d) => d.id) } } });
         return 'deleted';
     }

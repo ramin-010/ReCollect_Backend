@@ -44,6 +44,7 @@ import {
     fromDbDay,
     globalStreakOf,
     learningUserSelect,
+    LIVE_REVIEWS,
     loadBlockLogs,
     toDbDay,
     toEngineDebrief,
@@ -291,12 +292,12 @@ export async function getToday(userId: string, now: Date = new Date()) {
 /** The next day with something to revise after today, and how much: Home's empty day says when it comes back. */
 async function nextDueAfter(userId: string, today: DayString): Promise<{ day: DayString; count: number } | null> {
     const next = await prisma.revision.findFirst({
-        where: { userId, status: 'pending', scheduledFor: { gt: toDbDay(today) } },
+        where: { userId, status: 'pending', scheduledFor: { gt: toDbDay(today) }, AND: [LIVE_REVIEWS] },
         orderBy: { scheduledFor: 'asc' },
         select: { scheduledFor: true },
     });
     if (!next) return null;
-    const count = await prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: next.scheduledFor } });
+    const count = await prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: next.scheduledFor, AND: [LIVE_REVIEWS] } });
     return { day: fromDbDay(next.scheduledFor), count };
 }
 

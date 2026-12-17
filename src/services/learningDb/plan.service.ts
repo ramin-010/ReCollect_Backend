@@ -21,7 +21,7 @@ import {
     type RevisionWithSubject,
 } from '../learning';
 import { serializeRevisionItem, type RevisionItemExtras } from '../../db/serializers/learning';
-import { dayRange, fromDbDay, fromDbDayOrNull, lockLearningContext, toDbDay, toEngineRevision, type LearningContext, type LearningUserRow } from './common';
+import { dayRange, fromDbDay, fromDbDayOrNull, LIVE_REVIEWS, lockLearningContext, toDbDay, toEngineRevision, type LearningContext, type LearningUserRow } from './common';
 import { itemSource, type RevisionWithItem } from './revisions.service';
 import { itemSubjects } from './rollover.service';
 
@@ -30,6 +30,7 @@ export function planRevisionWhere(userId: string, today: DayString, tz: string) 
     return {
         userId,
         OR: [{ status: 'pending' as const, scheduledFor: { lte: toDbDay(today) } }, { status: 'done' as const, completedAt: dayRange(today, tz) }],
+        AND: [LIVE_REVIEWS],
     };
 }
 
@@ -129,7 +130,7 @@ export async function moveOffBusyDays(userId: string, now: Date = new Date()): P
             const until = fromDbDayOrNull(ctx.user.busyUntil);
             if (!until || until < today) return { moved: 0, until: null, changes: [] };
             const pending = await tx.revision.findMany({
-                where: { userId, status: 'pending' },
+                where: { userId, status: 'pending', AND: [LIVE_REVIEWS] },
                 select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true, cycles: true },
             });
             const subjectOf = await itemSubjects(tx, userId, pending);
@@ -174,7 +175,7 @@ export async function freshStart(userId: string, opts: { dryRun?: boolean | unde
             const ctx = await lockLearningContext(tx, userId, now);
             const { today, tz } = ctx;
             const pending = await tx.revision.findMany({
-                where: { userId, status: 'pending' },
+                where: { userId, status: 'pending', AND: [LIVE_REVIEWS] },
                 select: { id: true, topicId: true, captureId: true, cycleNumber: true, intervalDays: true, scheduledFor: true, completedAt: true, status: true, cycles: true },
             });
             if (!pending.some((r) => fromDbDay(r.scheduledFor) < today)) return { moved: 0, spreadDays: 0, changes: [] };

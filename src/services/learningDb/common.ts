@@ -29,6 +29,13 @@ import {
 } from '../learning';
 import { badRequest } from '../learning/http';
 
+/**
+ * The reviews that count: every note's, and those of a topic still on its path. An archived topic's (its doc in the
+ * trash: the trash fix, 12-18) wait as they are, out of Today, the calendar, the plan, the streaks and the night's
+ * questions until it comes back. A where clause for AND (a revision has a topic or a note, never both).
+ */
+export const LIVE_REVIEWS: Prisma.RevisionWhereInput = { OR: [{ topicId: null }, { topic: { isArchived: false } }] };
+
 // ─── The user's learning context ───────────────────────────────────────
 
 export const learningUserSelect = {

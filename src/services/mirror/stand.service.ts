@@ -12,7 +12,7 @@
 import { prisma } from '../../db/prisma';
 import { addDays, dayOf, startOfDay, type DayString } from '../learning';
 import { buildStand, coverageOf, goalLineOf, recordStartOf, STAND_GRID_DAYS, STAND_LOOKBACK_DAYS, STAND_WINDOWS, type CoverageInput, type Stand, type StandRows } from '../learning/stand';
-import { fromDbDay, loadLearningContext, toDbDay } from '../learningDb/common';
+import { fromDbDay, LIVE_REVIEWS, loadLearningContext, toDbDay } from '../learningDb/common';
 import { goalInclude } from '../learningDb/goals.service';
 import { inLens, progressLens, SESSIONS_ONLY, type Lens, type ProgressLens } from '../learningDb/lens';
 import { pathsOfGoal } from './paths';
@@ -91,10 +91,10 @@ export async function getStand(userId: string, now: Date = new Date(), lensAsked
         }),
         // Due in the two years, or completed in them (catch-ups of older reviews).
         prisma.revision.findMany({
-            where: { userId, OR: [{ scheduledFor: { gte: fromDay, lte: toDbDay(today) } }, { status: 'done', completedAt: { gte: fromAt } }] },
+            where: { userId, OR: [{ scheduledFor: { gte: fromDay, lte: toDbDay(today) } }, { status: 'done', completedAt: { gte: fromAt } }], AND: [LIVE_REVIEWS] },
             select: { scheduledFor: true, completedAt: true, status: true },
         }),
-        prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: { lt: toDbDay(today) } } }),
+        prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: { lt: toDbDay(today) }, AND: [LIVE_REVIEWS] } }),
         prisma.topic.findMany({ where: { userId, isArchived: false, status: 'done', doneAt: { gte: fromAt } }, select: { subjectId: true, doneAt: true, title: true, doc: { select: { title: true } } } }),
         prisma.focusItem.findMany({ where: { userId, day: { gte: fromDay, lte: toDbDay(today) } }, select: { day: true, done: true } }),
         prisma.weekTarget.findMany({ where: { userId, weekStart: { gte: fromDay, lte: toDbDay(today) } }, select: { weekStart: true, status: true, doneAt: true } }),

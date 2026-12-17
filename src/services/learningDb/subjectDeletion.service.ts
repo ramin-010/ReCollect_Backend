@@ -105,6 +105,17 @@ function reviveRows(key: ModelKey, rows: Row[]): Row[] {
     });
 }
 
+/**
+ * The trash fix (12-18): a topic comes back off its path while its doc is in the trash (archived by the trash), and on
+ * it when the trash archived it and its doc came back meanwhile.
+ */
+function trashMarks(topic: Row, inTrash: ReadonlySet<string>): Row {
+    const trashed = typeof topic.docId === 'string' && inTrash.has(topic.docId);
+    if (trashed && !topic.isArchived) return { ...topic, isArchived: true, archivedByTrash: true };
+    if (!trashed && topic.archivedByTrash) return { ...topic, isArchived: false, archivedByTrash: false };
+    return topic;
+}
+
 function linkedDocIds(todo: { references: unknown }, docIds: ReadonlySet<string>): boolean {
     const refs = Array.isArray(todo.references) ? (todo.references as Array<{ type?: string; refId?: string }>) : [];
     return refs.some((r) => r?.type === 'doc' && typeof r.refId === 'string' && docIds.has(r.refId));
@@ -275,13 +286,15 @@ export async function undoSubjectDeletion(userId: string, deletionId: string, no
             const payload = row.payload as unknown as Payload;
             // Docs first: a topic points at its doc only while that doc still exists.
             if (row.docIds.length) await tx.doc.updateMany({ where: { id: { in: row.docIds }, userId }, data: { trashedAt: null, trashedWithId: null } });
-            const docs = new Set((await tx.doc.findMany({ where: { id: { in: (payload.rows.topic ?? []).map((t) => t.docId as string).filter(Boolean) } }, select: { id: true } })).map((d) => d.id));
+            const topicDocs = await tx.doc.findMany({ where: { id: { in: (payload.rows.topic ?? []).map((t) => t.docId as string).filter(Boolean) } }, select: { id: true, trashedAt: true } });
+            const docs = new Set(topicDocs.map((d) => d.id));
+            const inTrash = new Set(topicDocs.filter((d) => d.trashedAt).map((d) => d.id));
             const goals = new Set((await tx.goal.findMany({ where: { userId, id: { in: (payload.rows.goalSubject ?? []).map((g) => g.goalId as string) } }, select: { id: true } })).map((g) => g.id));
             const people = new Set((await tx.user.findMany({ where: { id: { in: (payload.rows.todoAssignee ?? []).map((a) => a.userId as string) } }, select: { id: true } })).map((u) => u.id));
             const tags = new Set((await tx.tag.findMany({ where: { id: { in: (payload.rows.todoTag ?? []).map((t) => t.tagId as string) } }, select: { id: true } })).map((t) => t.id));
             for (const key of MODELS) {
                 let rows = reviveRows(key, payload.rows[key] ?? []);
-                if (key === 'topic') rows = rows.map((t) => (t.docId && !docs.has(t.docId as string) ? { ...t, docId: null } : t));
+                if (key === 'topic') rows = rows.map((t) => trashMarks(t.docId && !docs.has(t.docId as string) ? { ...t, docId: null } : t, inTrash));
                 if (key === 'goalSubject') rows = rows.filter((g) => goals.has(g.goalId as string));
                 if (key === 'todoTag') rows = rows.filter((t) => tags.has(t.tagId as string));
                 if (key === 'todoAssignee') rows = rows.filter((a) => people.has(a.userId as string));

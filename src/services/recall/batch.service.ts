@@ -17,7 +17,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { poke } from '../scheduler/scheduler';
 import { addDays, resolveTimeZone, today as todayIn } from '../learning';
-import { fromDbDay, toDbDay } from '../learningDb/common';
+import { fromDbDay, LIVE_REVIEWS, toDbDay } from '../learningDb/common';
 import { aiModel, getAiClient, isAiConfigured, type BatchRequest, type BatchResultLine, type MessageBatch } from '../claude/client';
 import { HOUSE_KEY, keyFor, keyState, noteAiFailure } from '../claude/access';
 import { allowanceOf } from '../claude/allowance';
@@ -67,7 +67,7 @@ export async function planNightlyRecall(now: Date = new Date()): Promise<Planned
         if (allowance?.reason) continue;
 
         const revisions = await prisma.revision.findMany({
-            where: { userId: user.id, status: 'pending', scheduledFor: { lte: toDbDay(addDays(today, 1)) } },
+            where: { userId: user.id, status: 'pending', scheduledFor: { lte: toDbDay(addDays(today, 1)) }, AND: [LIVE_REVIEWS] },
             orderBy: [{ scheduledFor: 'asc' }, { cycleNumber: 'asc' }],
             include: { ...recallRevisionInclude, recallSets: { where: { finishedAt: null }, select: { status: true } } },
         });

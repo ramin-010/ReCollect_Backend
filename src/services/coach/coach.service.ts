@@ -15,7 +15,7 @@ import { prisma } from '../../db/prisma';
 import { captureTitle } from '../../db/serializers/learning';
 import { serializeCoachNote, type CoachNoteJson } from '../../db/serializers/coach';
 import { addDays, dayOf, startOfDay, type DayString } from '../learning';
-import { dayRange, fromDbDay, fromDbDayOrNull, loadLearningContext, toDbDay } from '../learningDb/common';
+import { dayRange, fromDbDay, fromDbDayOrNull, LIVE_REVIEWS, loadLearningContext, toDbDay } from '../learningDb/common';
 import { countedSessions } from '../learningDb/lens';
 import { aiModel, callClaude, isAiConfigured } from '../claude/client';
 import { aiFailed, aiNotConfigured } from '../claude/errors';
@@ -68,7 +68,7 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
     const counted = await countedSessions(userId);
     const [revisions, backlog, recallSets, focus, docs, goals, sessions, weakSpotsOpen, weakSpotsCleared, week] = await Promise.all([
         prisma.revision.findMany({
-            where: { userId, OR: [{ scheduledFor: weekDays }, { status: 'done', completedAt: instants }] },
+            where: { userId, OR: [{ scheduledFor: weekDays }, { status: 'done', completedAt: instants }], AND: [LIVE_REVIEWS] },
             select: {
                 scheduledFor: true,
                 status: true,
@@ -77,7 +77,7 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
                 capture: { select: { title: true, content: true, subject: { select: { name: true } } } },
             },
         }),
-        prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: { lt: toDbDay(w.weekStart) } } }),
+        prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: { lt: toDbDay(w.weekStart) }, AND: [LIVE_REVIEWS] } }),
         prisma.recallSet.findMany({
             where: { userId, status: 'ready', OR: [{ finishedAt: instants }, { attempts: { some: { createdAt: instants } } }] },
             select: {

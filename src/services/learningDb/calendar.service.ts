@@ -9,7 +9,7 @@ import { serializeRevisionItem } from '../../db/serializers/learning';
 import { addDays, dayOf, startOfDay, type DayString } from '../learning/time';
 import { revisionMinutes } from '../learning/plan';
 import { badRequest } from '../learning/http';
-import { fromDbDay, loadLearningContext, toDbDay } from './common';
+import { fromDbDay, LIVE_REVIEWS, loadLearningContext, toDbDay } from './common';
 import { itemSource, revisionItemInclude } from './revisions.service';
 
 const DAYS_MAX = 62;
@@ -36,7 +36,7 @@ export async function revisionCalendar(userId: string, opts: { from?: DayString 
     const end = addDays(from, count);
     const [revisions, tasks] = await Promise.all([
         prisma.revision.findMany({
-            where: { userId, status: 'pending', scheduledFor: { gte: toDbDay(from), lt: toDbDay(end) } },
+            where: { userId, status: 'pending', scheduledFor: { gte: toDbDay(from), lt: toDbDay(end) }, AND: [LIVE_REVIEWS] },
             include: revisionItemInclude,
             orderBy: [{ scheduledFor: 'asc' }, { cycleNumber: 'asc' }, { id: 'asc' }],
         }),
