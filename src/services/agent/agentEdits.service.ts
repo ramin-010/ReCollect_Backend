@@ -355,6 +355,8 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
     folder_create: notYetUndoable,
     folder_update: notYetUndoable,
     folder_delete: notYetUndoable,
+    // QUIZ_TESTS_PLAN: test_record came with stage 1's migration; record_test and its Undo (§4.7) are stage 3.
+    test_record: notYetUndoable,
 };
 
 async function notYetUndoable(): Promise<void> {

@@ -8,6 +8,10 @@
 // At most one unfinished set per revision: sets are created or taken over only inside a
 // transaction holding the revision row (FOR UPDATE). Model calls never run inside a transaction.
 // Every call is recorded in AiUsage before its output is read (the tokens are billed either way).
+//
+// QUIZ_TESTS_PLAN stage 1: the questions follow the subject's quiz settings (count, difficulty, kind of question), the
+// set keeps the settings it was written with (RecallSet.settings), and a ready set nobody has answered that was written
+// with other settings is written again at the next start.
 import type { Prisma, RecallAttempt, RecallGrade, RecallSet } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { serializeRecallAttempt, serializeRecallSet, type RecallAttemptJson, type RecallSetJson } from '../../db/serializers/recall';
@@ -18,17 +22,26 @@ import { completeRevisionForUser, rescheduleRevisionForUser } from '../learningD
 import { aiModel, callClaude, isAiConfigured } from '../claude/client';
 import { aiBadRequest, aiConflict, aiFailed, aiNotConfigured, aiNotFound, noContent } from '../claude/errors';
 import { assertUnderCap, recordAiUsage } from '../claude/usage.service';
-import { earlierQuestions, findRecallRevision, itemTitle, materialOf, type RecallRevision } from './material';
-import { ModelOutputError, parseGradeOutput, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
+import { earlierQuestions, findRecallRevision, itemTitle, materialOf, settingsForRevision, type RecallRevision } from './material';
+import { MAX_QUESTIONS, ModelOutputError, parseGradeOutput, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
 import { AGAIN_IN_DAYS, countGrades, intendedEffect, parseStoredOutcome, recallResult, type RecallEffect, type RecallOutcome } from './outcome';
 import { gradeRequest, hasEnoughContent, questionsRequest, withRefusalFallbacks, type RecallMaterial } from './prompts';
+import { effectiveSettings, reviewQuestionOptions, sameReviewQuiz, type QuizSettings } from './quizSettings';
 import { openWeakSpotsOf, weakSpotsAfterAnswer } from '../learningDb/sessions.service';
 
 type SetWithAttempts = RecallSet & { attempts: RecallAttempt[] };
 
-/** A response to a question-writing request (on demand or from a batch) → its questions. */
-export function questionsFromMessage(message: { stop_reason: string | null; content: ReadonlyArray<{ type: string; text?: unknown }> }): RecallQuestion[] {
-    return parseQuestionsOutput(responseText(message));
+/** A response to a question-writing request (on demand or from a batch) → at most `max` questions (the subject's count). */
+export function questionsFromMessage(message: { stop_reason: string | null; content: ReadonlyArray<{ type: string; text?: unknown }> }, max: number = MAX_QUESTIONS): RecallQuestion[] {
+    return parseQuestionsOutput(responseText(message), max);
+}
+
+/**
+ * QUIZ_TESTS_PLAN §4.3: a ready set written with other settings than the subject's now, that nobody has answered yet
+ * (a null snapshot is the defaults). A set he has started is kept as it is.
+ */
+function isStale(set: SetWithAttempts, now: QuizSettings): boolean {
+    return set.attempts.length === 0 && !sameReviewQuiz(effectiveSettings(set.settings), now);
 }
 
 /** An unusable model output as the 502 the app answers with. */
@@ -57,33 +70,62 @@ export async function startRecall(userId: string, revisionId: string, now: Date 
     const rev = await findRecallRevision(userId, revisionId);
     if (!rev) throw aiNotFound();
     const live = await liveSet(rev.id);
-    if (live?.status === 'ready') return serializeRecallSet(live, itemTitle(rev));
+    const { settings } = await settingsForRevision(userId, rev);
+    if (live?.status === 'ready') {
+        if (!isStale(live, settings)) return serializeRecallSet(live, itemTitle(rev));
+        // Written before the settings changed and not started: written again. When that can't run (no AI, the cap, a
+        // failed call) the set is still a usable review, so it opens as it is.
+        try {
+            if (rev.status !== 'pending' || !isAiConfigured()) return serializeRecallSet(live, itemTitle(rev));
+            return await writeReviewSet(userId, rev, settings, live, now);
+        } catch (err) {
+            console.error(`[recall] rewriting the set of revision ${rev.id} for new quiz settings failed: ${err instanceof Error ? err.message : String(err)}`);
+            return serializeRecallSet(live, itemTitle(rev));
+        }
+    }
     if (rev.status !== 'pending') throw aiConflict('This review is already done.', 'NOT_PENDING');
     if (!isAiConfigured()) throw aiNotConfigured();
+    return writeReviewSet(userId, rev, settings, live, now);
+}
 
+/** Writes the review's questions now, with the subject's settings, and stores them as its live set. */
+async function writeReviewSet(userId: string, rev: RecallRevision, settings: QuizSettings, live: SetWithAttempts | null, now: Date): Promise<RecallSetJson> {
     const material = await materialOf(userId, rev);
     if (!hasEnoughContent(material)) throw noContent();
     await assertUnderCap(userId, now);
 
     const earlier = await earlierQuestions(rev, live?.id);
     const weakSpots = rev.topicId ? (await openWeakSpotsOf(userId, [rev.topicId])).get(rev.topicId) ?? [] : [];
-    const request = questionsRequest({ model: aiModel(), material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots });
+    const options = reviewQuestionOptions(settings);
+    const request = questionsRequest({ model: aiModel(), material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots, options });
     const message = await callClaude(userId, withRefusalFallbacks(request), 'recall questions');
     await recordAiUsage(userId, 'recall_questions', message);
     let questions: RecallQuestion[];
     try {
-        questions = questionsFromMessage(message);
+        questions = questionsFromMessage(message, settings.count);
     } catch (err) {
         throw outputFailure(err, 'questions');
     }
 
-    const setId = await storeReadySet(userId, rev, material, questions, message.model);
+    const replaceId = live?.status === 'ready' ? live.id : null;
+    const setId = await storeReadySet(userId, rev, material, questions, message.model, settings, replaceId);
     const set = await prisma.recallSet.findUniqueOrThrow({ where: { id: setId }, include: { attempts: true } });
     return serializeRecallSet(set, itemTitle(rev));
 }
 
-/** Store freshly written questions as the revision's live set (taking over a pending/failed one). */
-async function storeReadySet(userId: string, rev: RecallRevision, material: RecallMaterial, questions: RecallQuestion[], model: string): Promise<string> {
+/**
+ * Store freshly written questions as the revision's live set (taking over a pending/failed one, or the ready set
+ * `replaceId` written with other settings while still nobody has answered it).
+ */
+async function storeReadySet(
+    userId: string,
+    rev: RecallRevision,
+    material: RecallMaterial,
+    questions: RecallQuestion[],
+    model: string,
+    settings: QuizSettings,
+    replaceId: string | null
+): Promise<string> {
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Revision" WHERE "id" = ${rev.id} FOR UPDATE`;
         const live = await tx.recallSet.findFirst({
@@ -91,8 +133,13 @@ async function storeReadySet(userId: string, rev: RecallRevision, material: Reca
             orderBy: { createdAt: 'desc' },
             select: { id: true, status: true },
         });
-        // A concurrent start stored its questions first: use those (this call's usage is recorded).
-        if (live?.status === 'ready') return live.id;
+        // A concurrent start stored its questions first: use those (this call's usage is recorded). The stale set is
+        // replaced only while it is still the live one and unanswered (its row lock keeps an answer from slipping in).
+        if (live?.status === 'ready') {
+            if (live.id !== replaceId) return live.id;
+            await tx.$queryRaw`SELECT "id" FROM "RecallSet" WHERE "id" = ${live.id} FOR UPDATE`;
+            if ((await tx.recallAttempt.count({ where: { setId: live.id } })) > 0) return live.id;
+        }
         const data = {
             status: 'ready' as const,
             questions: asJson(questions),
@@ -101,6 +148,7 @@ async function storeReadySet(userId: string, rev: RecallRevision, material: Reca
             error: null,
             docId: material.docId,
             cycleNumber: rev.cycleNumber,
+            settings: asJson(settings),
         };
         if (live) {
             await tx.recallSet.update({ where: { id: live.id }, data, select: { id: true } });
@@ -128,7 +176,7 @@ interface AttemptData {
 }
 
 async function materialForSet(userId: string, set: Pick<RecallSet, 'revisionId'>): Promise<RecallMaterial | null> {
-    const rev = await findRecallRevision(userId, set.revisionId);
+    const rev = set.revisionId ? await findRecallRevision(userId, set.revisionId) : null;
     return rev ? materialOf(userId, rev) : null;
 }
 
@@ -182,7 +230,7 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     });
     // Weak spots both ways (SYNC_SPINE_SPEC 1.2): never fails the answer.
     try {
-        const rev = await prisma.revision.findUnique({ where: { id: set.revisionId }, select: { topicId: true } });
+        const rev = set.revisionId ? await prisma.revision.findUnique({ where: { id: set.revisionId }, select: { topicId: true } }) : null;
         await weakSpotsAfterAnswer(userId, rev?.topicId ?? null, question, attempt.grade, now);
     } catch (err) {
         console.error('[recall] weak spots after an answer:', err);
@@ -240,6 +288,8 @@ export async function finishRecall(userId: string, setId: string, now: Date = ne
     const stored = parseStoredOutcome(set.outcome);
     if (stored) return stored;
     if (set.status !== 'ready') throw aiConflict('This review has no questions yet.', 'NOT_READY');
+    // QUIZ_TESTS_PLAN: only a review moves a revision (a test's or an exam's finish comes with stage 4).
+    if (!set.revisionId) throw aiConflict('This sitting is not a review.', 'NOT_A_REVIEW');
 
     const counts = countGrades(
         parseStoredQuestions(set.questions).map((q) => q.id),

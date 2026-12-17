@@ -22,9 +22,10 @@ import { aiModel, getAiClient, isAiConfigured, type BatchRequest, type BatchResu
 import { HOUSE_KEY, keyFor, keyState, noteAiFailure } from '../claude/access';
 import { allowanceOf } from '../claude/allowance';
 import { isUnderCap, recordAiUsage } from '../claude/usage.service';
-import { earlierQuestions, materialOf, recallRevisionInclude } from './material';
-import { ModelOutputError, type RecallQuestion } from './output';
+import { earlierQuestions, materialOf, recallRevisionInclude, settingsForRevision } from './material';
+import { MAX_QUESTIONS, ModelOutputError, type RecallQuestion } from './output';
 import { hasEnoughContent, questionsRequest } from './prompts';
+import { effectiveSettings, reviewQuestionOptions, type QuizSettings } from './quizSettings';
 import { openWeakSpotsOf } from '../learningDb/sessions.service';
 import { questionsFromMessage } from './recall.service';
 
@@ -40,6 +41,9 @@ export interface PlannedRecall {
     revisionId: string;
     cycleNumber: number;
     docId: string | null;
+    /** QUIZ_TESTS_PLAN §4.3: the subject's quiz settings the request was built with; the pending row keeps them, and
+     * the poller reads their count (the result arrives hours later). */
+    settings: QuizSettings;
     request: BatchRequest;
 }
 
@@ -80,12 +84,15 @@ export async function planNightlyRecall(now: Date = new Date()): Promise<Planned
             if (!hasEnoughContent(material)) continue;
             const earlier = await earlierQuestions(rev);
             const weakSpots = rev.topicId ? (await openWeakSpotsOf(user.id, [rev.topicId])).get(rev.topicId) ?? [] : [];
+            const { settings } = await settingsForRevision(user.id, rev);
+            const options = reviewQuestionOptions(settings);
             planned.push({
                 userId: user.id,
                 revisionId: rev.id,
                 cycleNumber: rev.cycleNumber,
                 docId: material.docId,
-                request: { custom_id: rev.id, params: questionsRequest({ model, material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots }) },
+                settings,
+                request: { custom_id: rev.id, params: questionsRequest({ model, material, cycleNumber: rev.cycleNumber, cycles: rev.cycles, earlier, weakSpots, options }) },
             });
             count += 1;
         }
@@ -131,7 +138,16 @@ export async function submitNightlyRecallBatch(now: Date = new Date()): Promise<
                         select: { id: true, status: true },
                     });
                     if (live && live.status !== 'failed') continue; // started meanwhile: the result will only be billed
-                    const data = { status: 'pending' as const, questions: [], model, batchId: batch.id, error: null, docId: p.docId, cycleNumber: p.cycleNumber };
+                    const data = {
+                        status: 'pending' as const,
+                        questions: [],
+                        model,
+                        batchId: batch.id,
+                        error: null,
+                        docId: p.docId,
+                        cycleNumber: p.cycleNumber,
+                        settings: p.settings as unknown as Prisma.InputJsonValue,
+                    };
                     if (live) await tx.recallSet.update({ where: { id: live.id }, data, select: { id: true } });
                     else await tx.recallSet.create({ data: { userId: p.userId, revisionId: p.revisionId, ...data }, select: { id: true } });
                 }
@@ -160,7 +176,8 @@ interface ReadLine {
     error: string | null;
 }
 
-function readLine(line: BatchResultLine): ReadLine {
+/** A result line → its questions, at most `max` (the count of the settings its pending row was planned with). */
+function readLine(line: BatchResultLine, max: number): ReadLine {
     const revisionId = line.custom_id;
     if (line.result.type !== 'succeeded') {
         const detail = line.result.type === 'errored' ? `: ${line.result.error.error.type}` : '';
@@ -168,7 +185,7 @@ function readLine(line: BatchResultLine): ReadLine {
     }
     const message = line.result.message;
     try {
-        return { revisionId, message, questions: questionsFromMessage(message), error: null };
+        return { revisionId, message, questions: questionsFromMessage(message, max), error: null };
     } catch (err) {
         return { revisionId, message, questions: null, error: err instanceof ModelOutputError ? err.message : String(err) };
     }
@@ -179,7 +196,11 @@ function readLine(line: BatchResultLine): ReadLine {
  * same batch stores nothing). Sets started meanwhile are no longer `pending` and stay as they are.
  */
 export async function storeBatchResults(batchId: string, lines: readonly BatchResultLine[], now: Date = new Date()): Promise<{ ready: number; failed: number }> {
-    const read = lines.map(readLine);
+    // QUIZ_TESTS_PLAN §4.3: each pending row keeps the settings its request was built with (null: planned before the
+    // settings, so the defaults); its count is the most questions kept.
+    const pending = await prisma.recallSet.findMany({ where: { batchId, status: 'pending' }, select: { revisionId: true, settings: true } });
+    const maxOf = new Map(pending.map((s) => [s.revisionId, effectiveSettings(s.settings).count]));
+    const read = lines.map((line) => readLine(line, maxOf.get(line.custom_id) ?? MAX_QUESTIONS));
     return prisma.$transaction(
         async (tx) => {
             await tx.$queryRaw`SELECT "id" FROM "AiBatch" WHERE "id" = ${batchId} FOR UPDATE`;

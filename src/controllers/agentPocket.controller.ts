@@ -5,6 +5,7 @@ import { requireUser } from '../middlwares/auth';
 import { agentActor } from '../services/agent/agentEditLog';
 import { POCKET_TEXT_MAX, deletePocketForAgent, listPocketForAgent, updatePocketForAgent } from '../services/agent/agentPocket.service';
 import { deleteSubjectForAgent, updateSubjectForAgent } from '../services/agent/agentSubjects.service';
+import { zQuizSettingsPatch } from '../services/recall/quizSettings';
 import { handler, ok, param, parse } from './learning/common';
 
 const listSchema = z.object({ id: z.string().trim().min(1).max(64).optional(), limit: z.coerce.number().int().min(1).max(100).optional() });
@@ -29,10 +30,15 @@ export const deletePocket = handler(async (req, res) => {
 });
 
 const subjectSchema = z
-    .object({ name: z.string().trim().min(1, 'A subject needs a name').max(100).optional(), description: z.string().max(500).nullable().optional() })
-    .refine((v) => v.name !== undefined || v.description !== undefined, 'Send name, description, or both');
+    .object({
+        name: z.string().trim().min(1, 'A subject needs a name').max(100).optional(),
+        description: z.string().max(500).nullable().optional(),
+        // QUIZ_TESTS_PLAN §5.1: the subject's quiz settings as a patch, or null for every default.
+        quiz: zQuizSettingsPatch.nullable().optional(),
+    })
+    .refine((v) => v.name !== undefined || v.description !== undefined || v.quiz !== undefined, 'Send name, description or quiz (one or more)');
 
-/** PATCH /api/agent/subjects/:id { name?, description? } (the id, or the subject's name) */
+/** PATCH /api/agent/subjects/:id { name?, description?, quiz? } (the id, or the subject's name) */
 export const updateSubject = handler(async (req, res) => {
     ok(res, await updateSubjectForAgent(agentActor(req), param(req, 'id'), parse(subjectSchema, req.body)));
 });

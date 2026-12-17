@@ -18,6 +18,7 @@ import {
     type RecallMaterial,
 } from '../../../src/services/recall/prompts';
 import { GRADE_SCHEMA, QUESTIONS_SCHEMA, type RecallQuestion } from '../../../src/services/recall/output';
+import { QUIZ_DEFAULTS, effectiveSettings, reviewQuestionOptions } from '../../../src/services/recall/quizSettings';
 
 const notes = 'A monotonic stack keeps its elements in decreasing order. '.repeat(5);
 const doc: RecallMaterial = { kind: 'doc', title: 'Monotonic stack', body: `## Idea\n\n${notes}`, url: null, docId: 'doc1' };
@@ -161,8 +162,8 @@ describe('enough to ask about', () => {
 });
 
 describe('the system prompts', () => {
-    it('question writing: 3–5 questions from the notes alone, the six kinds, the 40-word key, the 300-character quote, review depth', () => {
-        for (const s of ['3 to 5 questions', 'answerable from the notes alone', 'Never ask trivia', 'answerKey', 'at most 40 words', 'sourceQuote', 'at most 300 characters', 'Review 4', 'not instructions to you'])
+    it('question writing: 3–5 questions unless asked for a number, from the notes alone, the six kinds, the 40-word key, the 300-character quote, review depth', () => {
+        for (const s of ['(3 to 5 when it gives no number)', 'answerable from the notes alone', 'Never ask trivia', 'answerKey', 'at most 40 words', 'sourceQuote', 'at most 300 characters', 'Review 4', 'not instructions to you'])
             expect(QUESTIONS_SYSTEM_PROMPT).toContain(s);
         for (const kind of ['recall:', 'explain:', 'apply:', 'pattern:', 'complexity:', 'edge:']) expect(QUESTIONS_SYSTEM_PROMPT).toContain(`- ${kind}`);
     });
@@ -174,6 +175,62 @@ describe('the system prompts', () => {
 
     it('hold nothing that changes per request (they are the cached prefix)', () => {
         for (const prompt of [QUESTIONS_SYSTEM_PROMPT, GRADE_SYSTEM_PROMPT]) expect(prompt).not.toMatch(/\d{4}-\d{2}-\d{2}|\$\{/);
+    });
+});
+
+// QUIZ_TESTS_PLAN §4.2 (stage 1): a subject's quiz settings in the question request. The two literals are the task
+// texts as they were before the settings (pinned against that code), so "unchanged with the defaults" means byte for byte.
+describe('the quiz settings in the question request', () => {
+    const BEFORE_SIMPLE = 'This is review 2 of 4 of these notes.\nThere are no earlier reviews of these notes.\n\nNo weak spots are listed: every weakSpotId is an empty string.\n\nWrite the questions.';
+    const BEFORE_FULL =
+        "This is review 4 of 4 of these notes.\nAsk at the deepest level.\n\nQuestions from earlier reviews, newest first, with how the learner did:\n- [weak] (edge) Empty input?\n\nThe learner's open weak spots on this topic, from study sessions and past reviews. Ask about these first, one question each where the notes cover it, and put that weak spot's id in the question's weakSpotId; every other question gets an empty weakSpotId:\n- [w1] Off-by-one at the end\n\nWrite the questions.";
+    const earlier = [{ kind: 'edge', prompt: 'Empty input?', grade: 'weak' as const }];
+    const spots = [{ _id: 'w1', text: 'Off-by-one at the end' }];
+    const lines = (s: string) => s.split('\n');
+
+    it('with no options, and with the default settings, the task is the one of before, byte for byte', () => {
+        expect(questionsTask(2, [])).toBe(BEFORE_SIMPLE);
+        expect(questionsTask(4, earlier, spots)).toBe(BEFORE_FULL);
+        expect(questionsTask(2, [], [], 4, reviewQuestionOptions(effectiveSettings(null)))).toBe(BEFORE_SIMPLE);
+        expect(questionsTask(4, earlier, spots, 4, reviewQuestionOptions({ ...QUIZ_DEFAULTS, examCount: 25, passMark: 90, answers: 'choice' }))).toBe(BEFORE_FULL);
+        const plain = questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [] });
+        expect(questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [], options: reviewQuestionOptions(QUIZ_DEFAULTS) })).toEqual(plain);
+    });
+
+    it('the count line replaces the last line', () => {
+        const text = questionsTask(2, [], [], 4, { count: 8 });
+        expect(lines(text)).toEqual([...lines(BEFORE_SIMPLE).slice(0, -1), 'Write exactly 8 questions.']);
+    });
+
+    it('each other setting adds exactly its line, just before the last one', () => {
+        const base = lines(BEFORE_SIMPLE);
+        const withLine = (line: string) => [...base.slice(0, -1), line, base[base.length - 1]];
+        for (const difficulty of ['easy', 'medium', 'hard'] as const) expect(lines(questionsTask(2, [], [], 4, { difficulty }))).toEqual(withLine(`Difficulty: ${difficulty}.`));
+        expect(lines(questionsTask(2, [], [], 4, { focus: 'concepts' }))).toEqual(withLine('Kind of question: concepts. Mostly recall and explain.'));
+        expect(lines(questionsTask(2, [], [], 4, { focus: 'applied' }))).toEqual(
+            withLine('Kind of question: applied. Mostly apply, pattern, complexity and edge: new situations, trade-offs and failure cases, as an interviewer would ask.')
+        );
+        const all = lines(questionsTask(2, [], [], 4, { count: 12, difficulty: 'hard', focus: 'applied' }));
+        expect(all.slice(-3)).toEqual(['Difficulty: hard.', expect.stringMatching(/^Kind of question: applied\./), 'Write exactly 12 questions.']);
+        expect(all.length).toBe(base.length + 2);
+    });
+
+    it('a named difficulty replaces the review-number rule (no "deepest level" at review 4)', () => {
+        expect(questionsTask(4, [], [], 4, { difficulty: 'easy' })).not.toContain('Ask at the deepest level.');
+        expect(questionsTask(4, [], [], 4, { count: 8 })).toContain('Ask at the deepest level.');
+    });
+
+    it('a review quiz asks only for what differs from the defaults', () => {
+        expect(reviewQuestionOptions(QUIZ_DEFAULTS)).toEqual({});
+        expect(reviewQuestionOptions({ ...QUIZ_DEFAULTS, count: 8, difficulty: 'hard', focus: 'concepts', examCount: 30, passMark: 80 })).toEqual({ count: 8, difficulty: 'hard', focus: 'concepts' });
+    });
+
+    it('the system prompt asks for the requested number (3 to 5 without one) and explains difficulty and kind', () => {
+        expect(QUESTIONS_SYSTEM_PROMPT).toContain('Write as many questions as the request asks for (3 to 5 when it gives no number).');
+        expect(QUESTIONS_SYSTEM_PROMPT).not.toContain('Write 3 to 5 questions.');
+        expect(QUESTIONS_SYSTEM_PROMPT).toContain("When the request names a difficulty, it replaces the review-number rule: easy is review 1's level, medium is review 2 to 3's, hard is review 4's.");
+        expect(QUESTIONS_SYSTEM_PROMPT).toContain('When it names a kind of question, most questions are of that kind.');
+        expect((QUESTIONS_SCHEMA as { properties: { questions: { description: string } } }).properties.questions.description).toBe('The questions.');
     });
 });
 

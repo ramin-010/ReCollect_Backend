@@ -5,6 +5,7 @@ import {
     MAX_QUESTIONS,
     MAX_QUOTE_CHARS,
     ModelOutputError,
+    QUESTIONS_CEILING,
     QUESTIONS_SCHEMA,
     RECALL_GRADES,
     RECALL_KINDS,
@@ -85,6 +86,17 @@ describe('parseQuestionsOutput', () => {
         const questions = parseQuestionsOutput(out(many));
         expect(questions).toHaveLength(MAX_QUESTIONS);
         expect(questions.map((x) => x.id)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5']);
+    });
+
+    // QUIZ_TESTS_PLAN §4.2: the subject's count is the most kept; 1 to 30 whatever is passed.
+    it(`keeps up to max (a subject's count), never over ${QUESTIONS_CEILING}`, () => {
+        const many = (n: number) => out(Array.from({ length: n }, (_, i) => q({ prompt: `Question number ${i + 1}?` })));
+        expect(parseQuestionsOutput(many(12), 8).map((x) => x.id)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8']);
+        expect(parseQuestionsOutput(many(6), 8)).toHaveLength(6); // fewer than asked: kept as they are
+        expect(parseQuestionsOutput(many(40), 99)).toHaveLength(QUESTIONS_CEILING);
+        expect(parseQuestionsOutput(many(4), 0)).toHaveLength(1);
+        expect(parseQuestionsOutput(many(4), 2.7)).toHaveLength(2);
+        expect(parseQuestionsOutput(many(7), Number.NaN)).toHaveLength(MAX_QUESTIONS);
     });
 
     it('drops duplicates and questions without a prompt or an answer key', () => {

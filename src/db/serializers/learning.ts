@@ -4,6 +4,7 @@
 // untouched), `@db.Date` columns as 'YYYY-MM-DD' (dayFromUtcMidnight), instants as Dates (Express
 // writes ISO strings).
 import { describeSchedule, ruleOf } from '../../services/learning/revisionSchedule';
+import { effectiveSettings, isDefault } from '../../services/recall/quizSettings';
 import type {
     Capture,
     DailyScheduleSlot,
@@ -52,12 +53,17 @@ export function serializeSubjectRef(s: Pick<Subject, 'id' | 'name' | 'color'> | 
 }
 
 export function serializeSubject(s: Subject) {
+    // QUIZ_TESTS_PLAN §5.1: the effective six values (the defaults with the stored ones on top), and whether all are
+    // the defaults.
+    const quizSettings = effectiveSettings(s.quizSettings);
     return {
         _id: s.id,
         name: s.name,
         description: s.description,
         icon: s.icon,
         color: s.color,
+        quizSettings,
+        quizDefault: isDefault(quizSettings),
         lastActiveAt: s.lastActiveAt,
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,

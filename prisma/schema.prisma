@@ -787,6 +787,9 @@ model Subject {
   icon         String?
   /// Hex. New subjects get '#007acc' (Revise's default).
   color        String?
+  /// QUIZ_TESTS_PLAN §4.1 (12-18): only the quiz settings that differ from the defaults
+  /// (services/recall/quizSettings.ts). Null = every default.
+  quizSettings Json?
   lastActiveAt DateTime @default(now())
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -800,6 +803,7 @@ model Subject {
   weakSpots   WeakSpot[]
   weekTargets WeekTarget[]
   decisions   Decision[]
+  recallSets  RecallSet[]
 
   @@index([userId, createdAt])
 }
@@ -839,6 +843,7 @@ model Topic {
   sessions    WorkSession[]
   weakSpots   WeakSpot[]
   weekTargets WeekTarget[]
+  recallSets  RecallSet[]
 
   @@unique([userId, docId])
   @@index([subjectId])
@@ -1240,6 +1245,8 @@ enum AgentEditKind {
   folder_create
   folder_update
   folder_delete
+  /// QUIZ_TESTS_PLAN §4.7: a test or an exam an agent ran and recorded (Undo removes it and the weak spots it opened).
+  test_record
 }
 
 /// TOOL_ACCESS_PLAN §6.5: tool calls on the MCP doors, counted per day. No user, no arguments, no text: the product's
@@ -1468,6 +1475,20 @@ enum RecallSelfMark {
   didnt
 }
 
+/// QUIZ_TESTS_PLAN Q1: one quiz engine, three kinds of sitting. A review quiz (a due revision), a test (one doc, any
+/// time), an exam (a subject's lessons).
+enum RecallSetKind {
+  review
+  test
+  exam
+}
+
+/// QUIZ_TESTS_PLAN Q8: who wrote and scored a sitting: Kaaga's own AI in the app, or an agent in a chat (record_test).
+enum RecallSource {
+  app
+  agent
+}
+
 /// What an AI call was for (the spend meter's rows).
 enum AiFeature {
   recall_questions
@@ -1490,19 +1511,30 @@ enum AiFeature {
   buddy_work
 }
 
-/// The questions for one review (one revision) of a doc or capture. At most one unfinished set per
-/// revision: the services create and take over sets only under a row lock on the revision.
+/// The questions for one sitting: a review of one revision (of a doc or capture), a test on a doc, or an exam on a
+/// subject (QUIZ_TESTS_PLAN §3). At most one unfinished set per revision: the services create and take over review
+/// sets only under a row lock on the revision.
 model RecallSet {
   id          String          @id @default(cuid())
   userId      String
   user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  revisionId  String
-  revision    Revision        @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  /// QUIZ_TESTS_PLAN Q1: every row from before the tests is a review.
+  kind        RecallSetKind   @default(review)
+  /// Required for a review (by code, and by the CHECK "RecallSet_review_has_revision" in the quiz_tests migration);
+  /// null for a test or an exam.
+  revisionId  String?
+  revision    Revision?       @relation(fields: [revisionId], references: [id], onDelete: Cascade)
   /// The doc the questions were written from (topic revisions); null for captures. SET NULL when
   /// the doc is deleted (the set and its attempts stay).
   docId       String?
   doc         Doc?            @relation(fields: [docId], references: [id], onDelete: SetNull)
-  /// The revision's cycle when the set was written.
+  /// A test's lesson, when its doc is one.
+  topicId     String?
+  topic       Topic?          @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  /// An exam's subject; a test's subject when it has one.
+  subjectId   String?
+  subject     Subject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  /// The revision's cycle when the set was written (0 for a test or an exam).
   cycleNumber Int
   /// [{ id, kind, prompt, answerKey, sourceQuote }]. answerKey never goes to the client; the
   /// sourceQuote only as the quote of a self-marked answer.
@@ -1514,6 +1546,17 @@ model RecallSet {
   batchId     String?         @db.VarChar(100)
   /// Why the questions could not be written (status failed).
   error       String?         @db.VarChar(500)
+  /// QUIZ_TESTS_PLAN §4.1: the effective quiz settings the questions were written with (a snapshot). Null on older
+  /// rows = the defaults of the time.
+  settings    Json?
+  /// QUIZ_TESTS_PLAN Q7: set at finish for a test or an exam (null on reviews): the percent, the pass mark of the
+  /// time and the verdict, so a later change of the mark does not rewrite history.
+  scorePct    Int?
+  passMark    Int?
+  passed      Boolean?
+  /// QUIZ_TESTS_PLAN Q8: who wrote and scored it, and which agent when an agent did.
+  source      RecallSource    @default(app)
+  agentName   String?         @db.VarChar(80)
   createdAt   DateTime        @default(now())
   finishedAt  DateTime?
   result      RecallGrade?
@@ -1525,6 +1568,9 @@ model RecallSet {
   @@index([revisionId, finishedAt])
   @@index([userId, createdAt])
   @@index([batchId])
+  @@index([userId, kind, finishedAt])
+  @@index([docId, kind, finishedAt])
+  @@index([subjectId, kind, finishedAt])
 }
 
 /// One answer to one question of a set (re-answering replaces it).

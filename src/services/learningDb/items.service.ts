@@ -23,6 +23,7 @@ import {
 import { loadLearningContext, toEngineRevision } from './common';
 import { createRevisionChain, joinPages, loadChain, rethrowAlreadyStarted, scheduleFrom, type JoinedPage } from './revisions.service';
 import { deleteStoredFiles } from './uploads.service';
+import { mergeQuizSettings, type QuizSettingsPatch } from '../recall/quizSettings';
 
 /** Revise's default subject colour. */
 export const DEFAULT_SUBJECT_COLOR = '#007acc';
@@ -77,6 +78,8 @@ export interface SubjectInput {
     description?: string | null | undefined;
     color?: string | null | undefined;
     icon?: string | null | undefined;
+    /** QUIZ_TESTS_PLAN §5.1 (PATCH only): a patch merged into the stored settings, or null for every default. */
+    quizSettings?: QuizSettingsPatch | null | undefined;
 }
 
 function subjectData(input: SubjectInput): Prisma.SubjectUpdateInput {
@@ -107,10 +110,16 @@ export async function createSubject(userId: string, input: SubjectInput) {
     return serializeSubject(row);
 }
 
-/** #10 */
+/** #10. QUIZ_TESTS_PLAN §5.1: `quizSettings` is merged into the stored value (keys at their default dropped; null when none is left). */
 export async function updateSubject(userId: string, subjectId: string, input: SubjectInput) {
-    await ownedSubjectOr404(userId, subjectId);
-    const row = await prisma.subject.update({ where: { id: subjectId }, data: subjectData(input) });
+    const current = await prisma.subject.findFirst({ where: { id: subjectId, userId }, select: { id: true, quizSettings: true } });
+    if (!current) throw notFound();
+    const data = subjectData(input);
+    if (input.quizSettings !== undefined) {
+        const next = mergeQuizSettings(current.quizSettings, input.quizSettings);
+        data.quizSettings = next === null ? Prisma.DbNull : (next as Prisma.InputJsonValue);
+    }
+    const row = await prisma.subject.update({ where: { id: subjectId }, data });
     return serializeSubject(row);
 }
 

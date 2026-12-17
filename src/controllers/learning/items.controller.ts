@@ -26,6 +26,7 @@ import {
 import { uploadToCloud } from '../../services/learningDb/uploads.service';
 import { appendDocCloudImage } from '../../services/docs/docs.service';
 import { hearPocketNote } from '../../services/buddy/chatEar';
+import { zQuizSettingsPatch } from '../../services/recall/quizSettings';
 import { handler, ok, param, parse, zAttachment, zId } from './common';
 
 const text = (max: number) => z.string().max(max);
@@ -40,7 +41,8 @@ const subjectCreateSchema = z.object({
     color: optText(32),
     icon: optText(64),
 });
-const subjectPatchSchema = subjectCreateSchema.partial();
+// QUIZ_TESTS_PLAN §5.1: the quiz settings as a patch (ranges checked), or null for every default.
+const subjectPatchSchema = subjectCreateSchema.partial().extend({ quizSettings: zQuizSettingsPatch.nullable().optional() });
 
 export const listSubjectsHandler = handler(async (req, res) => {
     ok(res, await listSubjects(requireUser(req).id));

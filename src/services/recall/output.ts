@@ -3,8 +3,8 @@
 // The JSON schemas go to the API as structured outputs (`output_config.format`), so a normal
 // response always parses. They hold no length or count limits (the API's JSON schema subset has
 // none): those are in the prompts, and here, where the output is validated with zod and tidied
-// (trimmed, clipped, at most 5 questions, ids q1…q5). Batch results and on-demand calls go through
-// the same functions.
+// (trimmed, clipped, at most the asked-for number of questions: 5 by default, never over 30; ids
+// q1…qN). Batch results and on-demand calls go through the same functions.
 import { z } from 'zod';
 
 export const RECALL_KINDS = ['recall', 'apply', 'explain', 'pattern', 'complexity', 'edge'] as const;
@@ -13,7 +13,10 @@ export type RecallKind = (typeof RECALL_KINDS)[number];
 export const RECALL_GRADES = ['strong', 'partial', 'weak'] as const;
 export type RecallGradeValue = (typeof RECALL_GRADES)[number];
 
+/** A set's questions when the subject's quiz settings name no number (QUIZ_TESTS_PLAN §4.2). */
 export const MAX_QUESTIONS = 5;
+/** The most questions any set keeps, whatever the request asked (an exam asks for at most 30). */
+export const QUESTIONS_CEILING = 30;
 /** Longest source quote / grading quote kept (the prompts ask for at most 300 characters). */
 export const MAX_QUOTE_CHARS = 300;
 const MAX_PROMPT_CHARS = 400;
@@ -38,7 +41,7 @@ export const QUESTIONS_SCHEMA: Record<string, unknown> = {
     properties: {
         questions: {
             type: 'array',
-            description: '3 to 5 questions.',
+            description: 'The questions.',
             items: {
                 type: 'object',
                 properties: {
@@ -158,12 +161,14 @@ function clipWords(text: string, max: number): string {
 
 /**
  * The questions of a question-writing response: trimmed, duplicates and empty ones dropped, at
- * most MAX_QUESTIONS, numbered q1…qN. Throws ModelOutputError when nothing usable is left.
+ * most `max` (the subject's count; MAX_QUESTIONS by default; 1 to QUESTIONS_CEILING whatever is
+ * passed), numbered q1…qN. Throws ModelOutputError when nothing usable is left.
  */
-export function parseQuestionsOutput(text: string): RecallQuestion[] {
+export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS): RecallQuestion[] {
     const parsed = zQuestionsOutput.safeParse(parseJson(text));
     if (!parsed.success) throw new ModelOutputError(firstIssue(parsed.error));
 
+    const limit = Math.min(Math.max(Number.isFinite(max) ? Math.trunc(max) : MAX_QUESTIONS, 1), QUESTIONS_CEILING);
     const seen = new Set<string>();
     const out: RecallQuestion[] = [];
     for (const q of parsed.data.questions) {
@@ -175,7 +180,7 @@ export function parseQuestionsOutput(text: string): RecallQuestion[] {
         seen.add(key);
         const weakSpotId = q.weakSpotId?.trim();
         out.push({ id: `q${out.length + 1}`, kind: q.kind, prompt, answerKey, sourceQuote: clip(q.sourceQuote.trim(), MAX_QUOTE_CHARS), ...(weakSpotId ? { weakSpotId } : {}) });
-        if (out.length === MAX_QUESTIONS) break;
+        if (out.length >= limit) break;
     }
     if (out.length === 0) throw new ModelOutputError('No usable questions');
     return out;

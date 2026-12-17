@@ -10,8 +10,11 @@ import { LOGGED, SELF_LOGGED, TOKEN_ROUTES } from '../../../src/services/apiToke
 
 const writes = TOKEN_ROUTES.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.pattern}`);
 
-/** Kinds whose migration went ahead of their routes: DOC_FOLDERS_PLAN stage 3 adds the folder routes and empties this. */
-const AHEAD_OF_ROUTES = new Set(['folder_create', 'folder_update', 'folder_delete']);
+/**
+ * Kinds whose migration went ahead of their routes: DOC_FOLDERS_PLAN stage 3 adds the folder routes and takes them out;
+ * QUIZ_TESTS_PLAN stage 3 adds record_test (test_record) and takes it out.
+ */
+const AHEAD_OF_ROUTES = new Set(['folder_create', 'folder_update', 'folder_delete', 'test_record']);
 
 describe('agent writes are accounted for', () => {
     it('every token write is in exactly one of LOGGED and SELF_LOGGED', () => {

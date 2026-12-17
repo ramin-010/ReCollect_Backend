@@ -2,8 +2,8 @@
 //
 // Caching (prefix match: tools → system → messages): the fixed instructions are the system block
 // and the notes are the first user block, each with a cache breakpoint; what changes per request
-// (the review number and earlier questions, or the question and the answer) comes after the last
-// breakpoint. Grading a set's 3–5 answers within minutes writes the notes once and reads them from
+// (the review number, earlier questions and the quiz settings, or the question and the answer) comes after the last
+// breakpoint. Grading a set's answers within minutes writes the notes once and reads them from
 // the cache after that. Nothing volatile (dates, ids) is ever put in front of a breakpoint.
 //
 // Both jobs are short: adaptive thinking (always on for claude-opus-5-5) at low effort, and
@@ -29,7 +29,7 @@ const EPHEMERAL = { type: 'ephemeral' } as const;
 
 export const QUESTIONS_SYSTEM_PROMPT = `You write the questions for one spaced-repetition review in Kaaga, a learning app. The learner wrote these notes themselves, usually about computer science: data structures and algorithms, system design, programming languages and tools. Today the schedule brought the notes back. Instead of re-reading them, the learner answers your questions from memory, one at a time, in a line or two, without seeing the notes. A grader then checks each answer against the notes, and the results decide when the notes come back.
 
-Write 3 to 5 questions. Each question must:
+Write as many questions as the request asks for (3 to 5 when it gives no number). Each question must:
 - Be answerable from the notes alone. The notes state the answer or directly imply it; never ask about anything they don't cover.
 - Test one idea worth remembering: a definition, an invariant, why a step works, when to use a technique, a trade-off, a pitfall. Choose the ideas the learner would most regret forgetting.
 - Be answerable from memory in one or two sentences: one question, not two joined by "and"; no yes/no questions; no lists longer than three items.
@@ -56,6 +56,8 @@ Each review digs deeper than the one before. The request gives the review number
 - Review 4: the hardest questions the notes support: new situations, edge cases, comparisons and trade-offs.
 - Review 5 and on: stay at that deepest level and vary what you ask.
 When the request lists questions from earlier reviews, don't repeat them. Ask again, in new words or from a new angle, about the ideas the learner got weak or partial or didn't answer; leave the ideas they got strong alone unless the notes have nothing else worth asking.
+
+When the request names a difficulty, it replaces the review-number rule: easy is review 1's level, medium is review 2 to 3's, hard is review 4's. When it names a kind of question, most questions are of that kind.
 
 For each question, also write:
 - answerKey: what a fully correct answer must contain, in at most 40 words. Only the grader sees it, so state the essential points plainly.
@@ -136,15 +138,35 @@ export interface WeakSpotRef {
 const MAX_WEAK_SPOTS = 5;
 
 /**
- * The question-writing request: the review number, the earlier questions with their grades, and
- * the topic's open weak spots (asked about first, each question naming the one it covers).
+ * QUIZ_TESTS_PLAN §4.2: what a subject's quiz settings add to the request. Only what is set adds a line, so a request
+ * without options is the one of before the settings.
+ */
+export interface QuestionOptions {
+    /** "Write exactly N questions." in place of the last line ("3 to 5" without it). */
+    count?: number;
+    /** Replaces the review-number rule (and its "deepest level" line). */
+    difficulty?: 'easy' | 'medium' | 'hard';
+    /** Most questions of this kind (mixed: no line). */
+    focus?: 'concepts' | 'applied';
+}
+
+const FOCUS_LINES: Record<NonNullable<QuestionOptions['focus']>, string> = {
+    concepts: 'Kind of question: concepts. Mostly recall and explain.',
+    applied: 'Kind of question: applied. Mostly apply, pattern, complexity and edge: new situations, trade-offs and failure cases, as an interviewer would ask.',
+};
+
+/**
+ * The question-writing request: the review number, the earlier questions with their grades, the
+ * topic's open weak spots (asked about first, each question naming the one it covers), and the
+ * subject's quiz settings (QUIZ_TESTS_PLAN §4.2: a line each, just before the last line).
  */
 export function questionsTask(
     cycleNumber: number,
     earlier: readonly EarlierQuestion[],
     weakSpots: readonly WeakSpotRef[] = [],
     /** REVISION_SCHEDULE_PLAN §4.5: the schedule's number of reviews; null = repeating; left out = the standard 4. */
-    cycles: number | null = REVISION_CYCLES
+    cycles: number | null = REVISION_CYCLES,
+    options: QuestionOptions = {}
 ): string {
     const n = Math.max(Math.trunc(cycleNumber) || 1, 1);
     const review = cycles === null ? n : Math.min(n, Math.max(cycles, 1));
@@ -153,7 +175,8 @@ export function questionsTask(
             ? `This is review ${review} of these notes; they come back on a repeating schedule.`
             : `This is review ${review} of ${Math.max(cycles, 1)} of these notes.`,
     ];
-    if (review >= 4) lines.push('Ask at the deepest level.');
+    // A named difficulty replaces the review-number rule, so it never says "deepest" beside "easy".
+    if (review >= 4 && !options.difficulty) lines.push('Ask at the deepest level.');
     const listed = earlier.slice(0, MAX_EARLIER);
     if (listed.length > 0) {
         lines.push('', 'Questions from earlier reviews, newest first, with how the learner did:');
@@ -171,7 +194,11 @@ export function questionsTask(
     } else {
         lines.push('', 'No weak spots are listed: every weakSpotId is an empty string.');
     }
-    lines.push('', 'Write the questions.');
+    lines.push('');
+    if (options.difficulty) lines.push(`Difficulty: ${options.difficulty}.`);
+    if (options.focus) lines.push(FOCUS_LINES[options.focus]);
+    const count = options.count ? Math.max(Math.trunc(options.count), 1) : 0;
+    lines.push(count ? `Write exactly ${count} questions.` : 'Write the questions.');
     return lines.join('\n');
 }
 
@@ -200,6 +227,8 @@ export function questionsRequest(input: {
     cycles?: number | null;
     earlier: readonly EarlierQuestion[];
     weakSpots?: readonly WeakSpotRef[];
+    /** QUIZ_TESTS_PLAN §4.2: the subject's quiz settings, after the last cache breakpoint (none: as before). */
+    options?: QuestionOptions;
 }): CreateParams {
     return {
         model: input.model,
@@ -212,7 +241,10 @@ export function questionsRequest(input: {
                 role: 'user',
                 content: [
                     { type: 'text', text: docBlock(input.material), cache_control: EPHEMERAL },
-                    { type: 'text', text: questionsTask(input.cycleNumber, input.earlier, input.weakSpots ?? [], input.cycles === undefined ? REVISION_CYCLES : input.cycles) },
+                    {
+                        type: 'text',
+                        text: questionsTask(input.cycleNumber, input.earlier, input.weakSpots ?? [], input.cycles === undefined ? REVISION_CYCLES : input.cycles, input.options ?? {}),
+                    },
                 ],
             },
         ],

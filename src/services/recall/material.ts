@@ -1,7 +1,7 @@
 // What Recall asks about, read from the database: a revision with its item, the item's text
 // (a topic's doc as Markdown, live if an editor has it open; a capture's title, text and link),
-// and the questions of earlier reviews of the same item.
-import { coveredPages } from '../docs/docTree.service';
+// the questions of earlier sittings of the same item, and the quiz settings it follows.
+import { coveredPages, lessonOf } from '../docs/docTree.service';
 import type { Prisma, RecallGrade } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { captureTitle } from '../../db/serializers/learning';
@@ -10,10 +10,11 @@ import { docJsonToMarkdown } from '../docs/markdown/docMarkdown';
 import { currentContent } from '../agent/agentDocs.service';
 import { parseStoredQuestions } from './output';
 import type { EarlierQuestion, RecallMaterial } from './prompts';
+import { QUIZ_DEFAULTS, effectiveSettings, type QuizSettings } from './quizSettings';
 
 export const recallRevisionInclude = {
-    topic: { select: { id: true, title: true, docId: true, doc: { select: { title: true } } } },
-    capture: { select: { id: true, title: true, content: true, url: true } },
+    topic: { select: { id: true, title: true, docId: true, subjectId: true, doc: { select: { title: true } } } },
+    capture: { select: { id: true, title: true, content: true, url: true, subjectId: true } },
 } satisfies Prisma.RevisionInclude;
 
 export type RecallRevision = Prisma.RevisionGetPayload<{ include: typeof recallRevisionInclude }>;
@@ -82,12 +83,13 @@ export async function materialOf(userId: string, rev: RecallRevision): Promise<R
 
 /**
  * Questions from the latest earlier sets of the same item (any of its revisions), newest first,
- * with the grade each got (null = not answered). Feeds "ask again what was missed".
+ * with the grade each got (null = not answered). Feeds "ask again what was missed". QUIZ_TESTS_PLAN
+ * §4.2: a lesson's sets of every kind count (a test's by its topicId), so no sitting repeats another.
  */
 export async function earlierQuestions(rev: Pick<RecallRevision, 'topicId' | 'captureId'>, excludeSetId?: string): Promise<EarlierQuestion[]> {
     const item: Prisma.RevisionWhereInput = rev.topicId ? { topicId: rev.topicId } : { captureId: rev.captureId };
     const sets = await prisma.recallSet.findMany({
-        where: { status: 'ready', revision: item, ...(excludeSetId ? { id: { not: excludeSetId } } : {}) },
+        where: { status: 'ready', OR: [{ revision: item }, ...(rev.topicId ? [{ topicId: rev.topicId }] : [])], ...(excludeSetId ? { id: { not: excludeSetId } } : {}) },
         orderBy: { createdAt: 'desc' },
         take: 3,
         select: { questions: true, attempts: { select: { questionId: true, grade: true } } },
@@ -98,4 +100,30 @@ export async function earlierQuestions(rev: Pick<RecallRevision, 'topicId' | 'ca
         for (const q of parseStoredQuestions(set.questions)) out.push({ kind: q.kind, prompt: q.prompt, grade: grades.get(q.id) ?? null });
     }
     return out;
+}
+
+/** The quiz settings a sitting follows, and the subject they come from (null: none, so the defaults). */
+export interface QuizSettingsFor {
+    subjectId: string | null;
+    subject: string | null;
+    settings: QuizSettings;
+}
+
+/**
+ * QUIZ_TESTS_PLAN §4.1, whose settings: the subject given; else a topic's subject; a note's (Capture.subjectId); a
+ * doc's lesson (the doc itself when it is a topic, else the lesson above it: lessonOf); otherwise the defaults.
+ */
+export async function settingsFor(userId: string, at: { topicId?: string | null; captureId?: string | null; docId?: string | null; subjectId?: string | null }): Promise<QuizSettingsFor> {
+    let subjectId = at.subjectId ?? null;
+    if (!subjectId && at.topicId) subjectId = (await prisma.topic.findFirst({ where: { id: at.topicId, userId }, select: { subjectId: true } }))?.subjectId ?? null;
+    if (!subjectId && at.captureId) subjectId = (await prisma.capture.findFirst({ where: { id: at.captureId, userId }, select: { subjectId: true } }))?.subjectId ?? null;
+    if (!subjectId && at.docId) subjectId = (await lessonOf(at.docId, userId))?.subjectId ?? null;
+    const row = subjectId ? await prisma.subject.findFirst({ where: { id: subjectId, userId }, select: { id: true, name: true, quizSettings: true } }) : null;
+    if (!row) return { subjectId: null, subject: null, settings: { ...QUIZ_DEFAULTS } };
+    return { subjectId: row.id, subject: row.name, settings: effectiveSettings(row.quizSettings) };
+}
+
+/** A review's settings: its topic's subject, or its note's (one query; the subject is on the revision's include). */
+export function settingsForRevision(userId: string, rev: Pick<RecallRevision, 'topic' | 'capture'>): Promise<QuizSettingsFor> {
+    return settingsFor(userId, { subjectId: rev.topic?.subjectId ?? rev.capture?.subjectId ?? null });
 }

@@ -36,7 +36,8 @@ export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] 
         .map(serializeRecallAttempt);
     return {
         id: set.id,
-        revisionId: set.revisionId,
+        // QUIZ_TESTS_PLAN Q12: still a string on the wire; a review always has its revision.
+        revisionId: set.revisionId ?? '',
         docId: set.docId,
         docTitle,
         cycleNumber: set.cycleNumber,

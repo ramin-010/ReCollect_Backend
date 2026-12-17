@@ -123,7 +123,7 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
         })),
         backlog,
         recall: recallSets.map((s) => ({
-            title: itemTitle(s.revision),
+            title: s.revision ? itemTitle(s.revision) : 'Review',
             finishedAt: s.finishedAt,
             result: s.result,
             questions: parseStoredQuestions(s.questions),
