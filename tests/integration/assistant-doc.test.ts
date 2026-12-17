@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 import app from '../../src/app';
 import { prisma } from '../../src/db/prisma';
 import { setAiClientForTests, type AiClient, type BetaMessage } from '../../src/services/claude/client';
+import { DOC_WRITE_TOOLS } from '../../src/services/assistant/engine';
 import { readBlocks } from '../../src/services/docs/blocks/serverEditor';
 import { authCookie, createTestUser } from '../helpers/auth';
 
@@ -151,6 +152,42 @@ describe('Ask AI inside a doc', () => {
         const undo = await request(app).post(`/api/agent/edits/${editId}/undo`).set('Cookie', cookie);
         expect(undo.status).toBe(200);
         expect((await stored(docId)).map((b) => b.type)).toEqual(['heading', 'paragraph']);
+    });
+
+    it('asked in Read (readOnly): the tools that change a doc are not offered, a call to one is refused, the doc stays as it is', async () => {
+        const user = await createTestUser();
+        const cookie = authCookie(user);
+        const { docId, paragraphId } = await noteFor(cookie);
+        // The model tries to write anyway: refused in code.
+        const requests = scripted([
+            () => toolUse('insert_blocks', { docId, markdown: '- Bursts up to the bucket size', where: { after: paragraphId } }),
+            () => answer('Each request spends one token; an empty bucket means wait.'),
+        ]);
+        const res = await ask(cookie, { text: 'Explain the selected passage', docId, focus: { blockIds: [paragraphId] }, readOnly: true });
+        expect(res.status).toBe(200);
+        const got = events(res.body as string);
+        expect(got.map((e) => e.event)).toEqual(['thread', 'tool', 'done']);
+        expect(got[1]!.data).toMatchObject({ name: 'insert_blocks', ok: false, editId: null });
+        expect(got[1]!.data.result).toContain('Read');
+
+        // Not offered: none of the tools that change a doc; reading and the rest stay.
+        const first = requests[0]! as { tools: Array<{ name: string }>; system: Array<{ text: string }> };
+        const names = first.tools.map((t) => t.name);
+        expect(names.filter((n) => DOC_WRITE_TOOLS.has(n))).toEqual([]);
+        expect(names).toEqual(expect.arrayContaining(['read_doc', 'get_outline', 'search_docs', 'add_note', 'add_task']));
+        expect(first.system[1]!.text).toContain('They are reading it (Read)');
+        expect(first.system[1]!.text).not.toContain('Change the doc with the block tools');
+
+        // The doc as it was, and nothing logged as a change.
+        expect((await stored(docId)).map((b) => b.type)).toEqual(['heading', 'paragraph']);
+        expect(await prisma.agentEdit.count({ where: { docId } })).toBe(0);
+
+        // Without the flag (Edit, or an older app) the same thread offers them again.
+        const again = scripted([() => answer('Fine.')]);
+        const res2 = await ask(cookie, { threadId: got[0]!.data._id, text: 'And in Edit?', docId, focus: { blockIds: [paragraphId] } });
+        expect(res2.status).toBe(200);
+        const names2 = (again[0]! as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+        expect(names2).toEqual(expect.arrayContaining([...DOC_WRITE_TOOLS]));
     });
 
     it('refuses a viewer, a doc in the trash and a thread from elsewhere, before anything streams', async () => {

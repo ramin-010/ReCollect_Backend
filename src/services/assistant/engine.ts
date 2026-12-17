@@ -25,6 +25,29 @@ export const ASSISTANT_DEFAULT_MODEL = 'claude-sonnet-5-5';
 export const MAX_ROUNDS = 12;
 /** Changes (level 2) one message may make; past it a change is refused and the model must ask him. */
 export const MAX_CHANGES = 10;
+/**
+ * The tools that change a doc: its text and blocks, its title, its pages (a new doc can be a page inside it; Undo takes
+ * back a doc's change too). Asked in Read (`readOnly`), they are not offered for that turn and a call to one is refused
+ * in code, whatever the words say. What sits beside a doc stays: its notes, its reviews, tasks, memory.
+ */
+export const DOC_WRITE_TOOLS: ReadonlySet<string> = new Set([
+    'create_doc',
+    'update_doc',
+    'append_to_doc',
+    'replace_section',
+    'set_revision_card',
+    'add_canvas',
+    'update_canvas',
+    'insert_blocks',
+    'update_block',
+    'move_blocks',
+    'delete_blocks',
+    'edit_doc_part',
+    'move_doc',
+    'trash_doc',
+    'restore_doc',
+    'undo_edit',
+]);
 const MAX_TOKENS = 8_000;
 const HISTORY_MESSAGES = 20;
 
@@ -73,6 +96,8 @@ export interface AssistantInput {
      * focus (./docContext.ts) take the brief's place; metered as doc_ask, at medium effort (it writes).
      */
     doc?: { docId: string; text: string };
+    /** Asked in Read: the tools that change a doc (DOC_WRITE_TOOLS) are withheld for this turn. */
+    readOnly?: boolean;
     /** His Stop: the model call in flight ends, no further tool runs; what was done stays (each with its Undo). */
     signal?: AbortSignal;
 }
@@ -189,12 +214,14 @@ export async function runAssistant(input: AssistantInput): Promise<AssistantTurn
     const catalogue = input.catalogue ?? (await openCatalogueFor(userId, input.baseUrl));
     const turn: AssistantTurn = { text: '', tools: [], costUsd: 0, rounds: 0, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, stopped: 'done' };
     try {
-        const levels = new Map(catalogue.tools.map((t) => [t.name, t.level]));
-        const tools = catalogue.tools.map((t, i) => ({
+        // In Read the doc stays as it is: the tools that change a doc are neither listed nor callable.
+        const offered = input.readOnly ? catalogue.tools.filter((t) => !DOC_WRITE_TOOLS.has(t.name)) : catalogue.tools;
+        const levels = new Map(offered.map((t) => [t.name, t.level]));
+        const tools = offered.map((t, i) => ({
             name: t.name,
             description: t.description,
             input_schema: t.inputSchema as Anthropic.Beta.Messages.BetaTool.InputSchema,
-            ...(i === catalogue.tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
+            ...(i === offered.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
         }));
         const feature = input.doc ? 'doc_ask' : 'assistant';
         // The doc he is in (cached for this message's later rounds), else where he stands.
@@ -312,7 +339,9 @@ export async function runAssistant(input: AssistantInput): Promise<AssistantTurn
                 // The guard in code, whatever the words say: past MAX_CHANGES the change is not made.
                 const tooMany = level === 2 && changes >= MAX_CHANGES;
                 const out = !levels.has(block.name)
-                    ? { text: `No tool named ${block.name}.`, isError: true }
+                    ? input.readOnly && DOC_WRITE_TOOLS.has(block.name)
+                        ? { text: `Not done: they are reading the doc (Read), so it stays as it is. Answer here; for a change they can switch to Edit.`, isError: true }
+                        : { text: `No tool named ${block.name}.`, isError: true }
                     : tooMany
                       ? { text: `Not done: this message already made ${MAX_CHANGES} changes, the most one message may make. Stop changing things; tell them what you did and what is left, and ask before going on.`, isError: true }
                       : await catalogue.call(block.name, args);

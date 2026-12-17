@@ -42,6 +42,8 @@ const messageSchema = z.object({
             text: z.string().max(10_000).optional(),
         })
         .optional(),
+    /** Asked in Read: the doc stays as it is (the tools that change a doc are withheld for this turn). Optional: older apps don't send it. */
+    readOnly: z.boolean().optional(),
 });
 
 /**
@@ -73,12 +75,13 @@ export function withToolsDone(m: { role: 'user' | 'assistant'; text: string; too
 }
 
 /**
- * POST /api/assistant/messages { threadId?, text, docId?, focus? }: his message, then the manager's
+ * POST /api/assistant/messages { threadId?, text, docId?, focus?, readOnly? }: his message, then the manager's
  * turn as a stream (text/event-stream): `thread` { _id, title, docId }, `delta` { text, round } as
  * the model's words arrive (a new round starts its words again), a `tool` per tool call as it
  * finishes ({ name, level, input, result, ok, editId }), then `done` { message, stopped, rounds },
  * or `error` { message } when something broke after the stream began. With a docId the doc (as it
- * is now) and his focus go to the model instead of the brief; a doc's thread stays on that doc.
+ * is now) and his focus go to the model instead of the brief; a doc's thread stays on that doc. With readOnly (asked
+ * in Read) the doc stays as it is: the tools that change a doc are withheld for that turn.
  * POST /threads/:id/stop ends the turn (stopped: "stopped"); leaving the page does not.
  */
 export const sendMessageHandler: RequestHandler = async (req, res, next) => {
@@ -91,7 +94,7 @@ export const sendMessageHandler: RequestHandler = async (req, res, next) => {
     };
     try {
         const user = requireUser(req);
-        const { threadId, text, docId, focus, askId, first } = parse(messageSchema, req.body);
+        const { threadId, text, docId, focus, askId, first, readOnly } = parse(messageSchema, req.body);
         // The doc he is in, read now (a refusal answers before the stream starts).
         const inDoc = docId ? await docAskContext(user.id, docId, { blockIds: focus?.blockIds ?? [], text: focus?.text }) : null;
         // Stage 11: the first chat keeps the buddy's opening words as its first message, so the model and the buddy's ear
@@ -122,12 +125,12 @@ export const sendMessageHandler: RequestHandler = async (req, res, next) => {
             if (e.type === 'delta') sent = sent.then(() => send('delta', { text: e.text, round: e.round }));
             else if (e.type === 'tool') sent = sent.then(async () => send('tool', (await toolsWithState(user.id, [e.tool]))[0]));
         };
-        const doc = inDoc ? { docId: inDoc.docId, text: `${docRules(inDoc.docId)}\n\n${inDoc.text}` } : undefined;
+        const doc = inDoc ? { docId: inDoc.docId, text: `${docRules(inDoc.docId, { readOnly: readOnly === true })}\n\n${inDoc.text}` } : undefined;
         const stop = new AbortController();
         key = runKey(user.id, thread._id);
         running.get(key)?.abort();
         running.set(key, stop);
-        const turn = await runAssistant({ userId: user.id, baseUrl, history, text, onEvent, signal: stop.signal, ...(doc ? { doc } : {}) });
+        const turn = await runAssistant({ userId: user.id, baseUrl, history, text, onEvent, signal: stop.signal, ...(doc ? { doc } : {}), ...(readOnly ? { readOnly: true } : {}) });
         await sent;
         const message = await addMessage(user.id, thread._id, { role: 'assistant', text: turn.text, tools: turn.tools, usage: turn.usage, costUsd: turn.costUsd });
         send('done', { message, stopped: turn.stopped, rounds: turn.rounds });
