@@ -2,6 +2,7 @@
 // src/services/docs/docPermissions.ts; editor JSON → Yjs: src/services/docs/docContent.ts.
 // Routes, status codes, messages and JSON shapes are the same as the Mongo version.
 import { pagesOf, trailFor, treeOf } from '../services/docs/docTree.service';
+import { folderNamesFor } from '../services/docs/docFolders.service';
 import { Request, Response, NextFunction } from 'express';
 import ErrorResponse from '../utils/errorResponse';
 import { requireUser } from '../middlwares/auth';
@@ -67,6 +68,9 @@ export const getDoc = async (req: Request, res: Response, next: NextFunction): P
     if (!found) throw new ErrorResponse(404, 'Doc not found');
     // DOC_PAGES_PLAN §3.3: the trail above it (what they can open) and the pages inside it, in order.
     const [trail, pages] = await Promise.all([trailFor(found.doc.id, user.id), pagesOf(found.doc.id, user.id)]);
+    // DOC_FOLDERS_PLAN §4.2: the folder of the doc at the top of its trail (or its own); the owner's only (F4).
+    const top = trail[0]?.id ?? found.doc.id;
+    const folder = (await folderNamesFor(user.id, [top])).get(top) ?? null;
 
     res.status(200).json({
       success: true,
@@ -74,6 +78,7 @@ export const getDoc = async (req: Request, res: Response, next: NextFunction): P
         ...serializeDocWithUsers(found.doc),
         trail: trail.map((t) => ({ _id: t.id, title: t.title })),
         pages: pages.map((p) => ({ _id: p.id, title: p.title, position: p.position, pages: p.pages })),
+        folder: folder ? { _id: folder.id, name: folder.name } : null,
       },
       // The Mongo handler always said 'viewer' for collaborators here (it compared a populated
       // user object with an id); this is the real role.

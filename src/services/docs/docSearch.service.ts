@@ -14,6 +14,7 @@
 // too (for what words drop: "C++", "O(n)"). Order: a title holding the query, then ts_rank (title
 // words weigh most), then newest. The snippet is ts_headline's, with the matched words marked.
 import { pathsFor } from './docTree.service';
+import { folderNamesFor } from './docFolders.service';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { JSONContent } from '@tiptap/core';
@@ -127,14 +128,23 @@ export interface DocSearchHit {
     snippet: string;
     /** [start, end) of each matched word in `snippet`. */
     marks: Array<[number, number]>;
-    /** DOC_PAGES_PLAN §3.2: the titles of the docs above it that the user can open, root first ([] at the top level). */
+    /** DOC_PAGES_PLAN §3.2: the titles of the docs above it that the user can open, root first ([] at the top level);
+     *  DOC_FOLDERS_PLAN §4.2: led by the name of the folder its top doc sits in (his own folder only). */
     path: string[];
+    /** DOC_FOLDERS_PLAN §4.2: that folder, or null (a doc shared with him never shows its owner's folder, F4). */
+    folder: { id: string; name: string } | null;
 }
 
-/** The path of each hit (one query for all of them). */
-async function withPaths(userId: string, hits: Array<Omit<DocSearchHit, 'path'>>): Promise<DocSearchHit[]> {
+/** The path of each hit, led by its folder (two queries for all of them). */
+async function withPaths(userId: string, hits: Array<Omit<DocSearchHit, 'path' | 'folder'>>): Promise<DocSearchHit[]> {
     const paths = await pathsFor(hits.map((h) => h.id), userId);
-    return hits.map((h) => ({ ...h, path: (paths.get(h.id) ?? []).map((p) => p.title) }));
+    const topOf = (id: string) => paths.get(id)?.[0]?.id ?? id;
+    const folders = await folderNamesFor(userId, hits.map((h) => topOf(h.id)));
+    return hits.map((h) => {
+        const folder = folders.get(topOf(h.id)) ?? null;
+        const titles = (paths.get(h.id) ?? []).map((p) => p.title);
+        return { ...h, path: folder ? [folder.name, ...titles] : titles, folder };
+    });
 }
 
 /** The words of a query: letters and digits, lower case, each once, at most 8. */

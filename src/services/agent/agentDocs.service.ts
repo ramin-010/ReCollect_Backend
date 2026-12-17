@@ -12,7 +12,7 @@
 // the ```canvas fence), writes lay out the diagrams of the text form first (../docs/diagram), then
 // absorb each board into the doc's canvas maps in the same transaction as the blocks, so Undo
 // takes both back. A write that makes canvases answers with a report per canvas (`canvases`).
-import { assertParentForNewPage, lessonOf, moveDoc, nextPosition, pagesInside, pagesOf, pathsFor, placeAt, trailFor, type MoveResult } from '../docs/docTree.service';
+import { assertParentForNewPage, lessonOf, moveDoc, nextPosition, pagesInside, pagesOf, placeAt, trailFor, type MoveResult } from '../docs/docTree.service';
 import { accessibleDocWhere } from '../docs/docPermissions';
 import { folderNamesFor, listFolders, ownFolder } from '../docs/docFolders.service';
 import { searchTextOf } from '../docs/docSearch.service';
@@ -74,15 +74,6 @@ export interface AgentDocListItem {
     folder: { id: string; name: string } | null;
 }
 
-/** The folder each doc sits in through the top of its trail (or itself): theirs only (F4). */
-async function foldersOf(userId: string, docIds: readonly string[]): Promise<Map<string, { id: string; name: string }>> {
-    if (!docIds.length) return new Map();
-    const paths = await pathsFor(docIds, userId);
-    const topOf = new Map(docIds.map((id) => [id, paths.get(id)?.[0]?.id ?? id]));
-    const named = await folderNamesFor(userId, [...topOf.values()]);
-    return new Map(docIds.flatMap((id) => (named.has(topOf.get(id)!) ? [[id, named.get(topOf.get(id)!)!] as const] : [])));
-}
-
 /**
  * GET /api/agent/docs?query=&limit=: the user's own and shared-with-them docs (not archived) that
  * match the query on Postgres full-text, best first (../docs/docSearch.service.ts). No query: the
@@ -90,21 +81,17 @@ async function foldersOf(userId: string, docIds: readonly string[]): Promise<Map
  */
 export async function searchDocsForAgent(userId: string, options: { query?: string | undefined; limit?: number | undefined }): Promise<AgentDocListItem[]> {
     const hits = await searchDocs(userId, options);
-    const ids = hits.map((h) => h.id);
-    const [subjects, folders] = await Promise.all([subjectsOf(userId, ids), foldersOf(userId, ids)]);
-    return hits.map((hit) => {
-        const folder = folders.get(hit.id) ?? null;
-        return {
-            id: hit.id,
-            title: hit.title,
-            subject: subjects.get(hit.id)?.name ?? null,
-            updatedAt: hit.updatedAt,
-            snippet: hit.snippet,
-            // The shared search's path holds docs only (stage 2 may put the folder there for the app; then take it out here).
-            path: folder ? [folder.name, ...hit.path] : hit.path,
-            folder,
-        };
-    });
+    const subjects = await subjectsOf(userId, hits.map((h) => h.id));
+    return hits.map((hit) => ({
+        id: hit.id,
+        title: hit.title,
+        subject: subjects.get(hit.id)?.name ?? null,
+        updatedAt: hit.updatedAt,
+        snippet: hit.snippet,
+        // DOC_FOLDERS_PLAN stage 2: the shared search's path is led by the folder already (the app's finder reads it too).
+        path: hit.path,
+        folder: hit.folder,
+    }));
 }
 
 /**

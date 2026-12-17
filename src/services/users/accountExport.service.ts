@@ -50,9 +50,11 @@ export async function exportAccount(userId: string, now: Date = new Date()) {
             createdAt: true,
         },
     });
-    const [docs, todos, reminders, subjects, topics, revisions, captures, goals, focus, pocket, weekTargets, decisions, sessions, projects, weakSpots, suggestions, history, threads, lockPins, routines, chapters, buddyReminders, aiSettings, grants, usage, tokens, feedback, buddy] =
+    const [docs, docFolders, todos, reminders, subjects, topics, revisions, captures, goals, focus, pocket, weekTargets, decisions, sessions, projects, weakSpots, suggestions, history, threads, lockPins, routines, chapters, buddyReminders, aiSettings, grants, usage, tokens, feedback, buddy] =
         await Promise.all([
-            prisma.doc.findMany({ where, orderBy: { createdAt: 'asc' }, select: { id: true, title: true, yjsState: true, isPinned: true, isArchived: true, trashedAt: true, publishedAt: true, createdAt: true, updatedAt: true, parentId: true, position: true } }),
+            prisma.doc.findMany({ where, orderBy: { createdAt: 'asc' }, select: { id: true, title: true, yjsState: true, isPinned: true, isArchived: true, trashedAt: true, publishedAt: true, createdAt: true, updatedAt: true, parentId: true, position: true, folderId: true } }),
+            // DOC_FOLDERS_PLAN §4.2: the folders of his docs (named docFolders: a bare "folder" is a project folder on his PC).
+            prisma.docFolder.findMany({ where, orderBy: { createdAt: 'asc' }, select: { id: true, name: true, createdAt: true, updatedAt: true } }),
             prisma.todo.findMany({ where, orderBy: { createdAt: 'asc' } }),
             prisma.reminder.findMany({ where, orderBy: { createdAt: 'asc' } }),
             prisma.subject.findMany({ where, orderBy: { createdAt: 'asc' } }),
@@ -93,9 +95,10 @@ export async function exportAccount(userId: string, now: Date = new Date()) {
         account: user,
         docs: docs.map((d) => {
             const { json, title } = currentContent({ id: d.id, title: d.title, yjsState: d.yjsState }, { pageTitles: ownTitles });
-            // DOC_PAGES_PLAN §3.2: where it sits in a tree (parentId null: a top-level doc).
-            return { id: d.id, title, parentId: d.parentId, position: d.position, markdown: docJsonToMarkdown(json), pinned: d.isPinned, archived: d.isArchived, trashedAt: d.trashedAt, publishedAt: d.publishedAt, createdAt: d.createdAt, updatedAt: d.updatedAt };
+            // DOC_PAGES_PLAN §3.2: where it sits in a tree (parentId null: a top-level doc); DOC_FOLDERS_PLAN: its folder.
+            return { id: d.id, title, parentId: d.parentId, position: d.position, folderId: d.folderId, markdown: docJsonToMarkdown(json), pinned: d.isPinned, archived: d.isArchived, trashedAt: d.trashedAt, publishedAt: d.publishedAt, createdAt: d.createdAt, updatedAt: d.updatedAt };
         }),
+        docFolders,
         tasks: todos.map((t) => plain(t)),
         reminders: reminders.map((r) => plain(r)),
         learning: {

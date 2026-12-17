@@ -218,3 +218,65 @@ describe('folders in the docs list (DOC_FOLDERS_PLAN stage 1)', () => {
         expect((await agent.get('/api/doc-folders')).status).toBe(403);
     });
 });
+
+// DOC_FOLDERS_PLAN stage 2 (§4.2): the doc page's trail, a search hit's path and the account export know the folder.
+describe('the rest of the app knows the folder (DOC_FOLDERS_PLAN stage 2)', () => {
+    const read = async (user: User, id: string) => (await api(user).get(`/api/docs/${id}`)).body.data as { folder: unknown; trail: unknown };
+
+    it("GET /api/docs/:id names the folder of the doc at the top of its trail, the owner's only", async () => {
+        const owner = await createLearner();
+        const friend = await createLearner();
+        const folder = await makeFolder(owner, 'AlgoMaster');
+        const doc = await makeDoc(owner, 'CAP theorem', { folderId: folder._id });
+        const page = await makeDoc(owner, 'Partitions', { parentId: doc });
+        const deep = await makeDoc(owner, 'Examples', { parentId: page });
+        const loose = await makeDoc(owner, 'Loose');
+        expect((await read(owner, doc)).folder).toEqual({ _id: folder._id, name: 'AlgoMaster' });
+        expect(await read(owner, deep)).toMatchObject({ folder: { _id: folder._id, name: 'AlgoMaster' }, trail: [{ _id: doc, title: 'CAP theorem' }, { _id: page, title: 'Partitions' }] });
+        expect((await read(owner, loose)).folder).toBeNull();
+        // A person it is shared with sees no folder (F4).
+        await prisma.docCollaborator.create({ data: { docId: doc, userId: friend.id, role: 'viewer' } });
+        expect((await read(friend, doc)).folder).toBeNull();
+        // Renamed: the next read says the new name; out of its folder: none.
+        await api(owner).patch(`/api/doc-folders/${folder._id}`, { name: 'Reading' });
+        expect((await read(owner, page)).folder).toEqual({ _id: folder._id, name: 'Reading' });
+        expect((await move(owner, doc, { folderId: null })).status).toBe(200);
+        expect((await read(owner, page)).folder).toBeNull();
+    });
+
+    it("a search hit's path starts with its folder, once, in the library's search and in the agents'", async () => {
+        const owner = await createLearner();
+        const friend = await createLearner();
+        const agent = asAgent((await createTestToken(owner)).token, 'Claude');
+        const folder = await makeFolder(owner, 'AlgoMaster');
+        const doc = await makeDoc(owner, 'Consistent hashing', { folderId: folder._id });
+        const page = await makeDoc(owner, 'Hashing ring', { parentId: doc });
+        const loose = await makeDoc(owner, 'Hashing basics');
+        type Hit = { _id: string; path: string[] };
+        const hits = (await api(owner).get('/api/docs/search?q=hashing')).body.data as Hit[];
+        const pathOf = (id: string) => hits.find((h) => h._id === id)?.path;
+        expect(pathOf(doc)).toEqual(['AlgoMaster']);
+        expect(pathOf(page)).toEqual(['AlgoMaster', 'Consistent hashing']);
+        expect(pathOf(loose)).toEqual([]);
+        // The library's answer keeps its shape (the folder's id stays with the agents' answer).
+        expect(hits.every((h) => !('folder' in h))).toBe(true);
+        const agentHits = (await agent.get('/api/agent/docs?query=hashing')).body.data as Array<{ id: string; path: string[]; folder: unknown }>;
+        expect(agentHits.find((h) => h.id === page)).toMatchObject({ path: ['AlgoMaster', 'Consistent hashing'], folder: { id: folder._id, name: 'AlgoMaster' } });
+        expect(agentHits.find((h) => h.id === loose)).toMatchObject({ path: [], folder: null });
+        // Shared with a friend: no folder in their path (F4).
+        await prisma.docCollaborator.create({ data: { docId: doc, userId: friend.id, role: 'viewer' } });
+        expect(((await api(friend).get('/api/docs/search?q=hashing')).body.data as Hit[]).find((h) => h._id === doc)?.path).toEqual([]);
+    });
+
+    it("the account export lists his folders and each doc's folderId", async () => {
+        const user = await createLearner();
+        const folder = await makeFolder(user, 'Recipes');
+        const doc = await makeDoc(user, 'Bread', { folderId: folder._id });
+        const loose = await makeDoc(user, 'Soup');
+        await makeFolder(await createLearner(), 'Not mine');
+        const data = (await api(user).get('/api/account/export')).body.data as { docFolders: unknown[]; docs: Array<{ id: string; folderId: string | null }> };
+        expect(data.docFolders).toEqual([{ id: folder._id, name: 'Recipes', createdAt: expect.any(String), updatedAt: expect.any(String) }]);
+        expect(data.docs.find((d) => d.id === doc)?.folderId).toBe(folder._id);
+        expect(data.docs.find((d) => d.id === loose)?.folderId).toBeNull();
+    });
+});
