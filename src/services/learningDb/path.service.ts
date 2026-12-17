@@ -12,6 +12,7 @@ import { prisma, type DbClient } from '../../db/prisma';
 import { LearningHttpError, badRequest, conflict, notFound } from '../learning/http';
 import { fromDbDay, loadLearningContext } from './common';
 import { createRevisionChain } from './revisions.service';
+import { latestTestsByDoc } from '../recall/latestTests';
 
 export const PATH_TITLE_MAX = 200;
 export const NEXT_STEP_MAX = 300;
@@ -29,6 +30,8 @@ export interface PathTopicJson {
     doneAt: string | null;
     /** GET only: the topic's open weak spots (SYNC_SPINE_SPEC 1.2), oldest first. */
     weakSpots?: Array<{ _id: string; text: string }>;
+    /** GET only (QUIZ_TESTS_PLAN §6.1, Q11): the lesson's latest test, or null (none, or no doc). */
+    test?: { scorePct: number; passed: boolean; at: string } | null;
 }
 
 export interface PathJson {
@@ -132,6 +135,12 @@ export async function readPath(userId: string, subjectId: string, db: DbClient =
         select: { id: true, text: true, topicId: true },
     });
     for (const t of path.topics) t.weakSpots = open.filter((w) => w.topicId === t._id).map((w) => ({ _id: w.id, text: w.text }));
+    // One query for the whole path: each lesson's latest test (get_path's "· test 85% ✓").
+    const tests = await latestTestsByDoc(userId, path.topics.flatMap((t) => (t.docId ? [t.docId] : [])), db);
+    for (const t of path.topics) {
+        const latest = t.docId ? tests.get(t.docId) : undefined;
+        t.test = latest ? { scorePct: latest.scorePct, passed: latest.passed, at: latest.at } : null;
+    }
     return path;
 }
 

@@ -27,8 +27,12 @@ const DAY_MS = 86_400_000;
 
 type Row = Record<string, unknown>;
 
-/** The tables a deletion snapshots, in the order an undo writes them back (parents first). */
-const MODELS = ['subject', 'topic', 'capture', 'revision', 'recallSet', 'subjectStreak', 'dailyHistory', 'goalSubject', 'weakSpot', 'todo', 'todoTag', 'todoAssignee', 'reminder'] as const;
+/**
+ * The tables a deletion snapshots, in the order an undo writes them back (parents first). QUIZ_TESTS_PLAN §3 (stage 3):
+ * the subject's tests and exams go with it as its reviews' sets do, and every set's answers are kept (recallAttempt), so a
+ * sitting comes back with its grades.
+ */
+const MODELS = ['subject', 'topic', 'capture', 'revision', 'recallSet', 'recallAttempt', 'subjectStreak', 'dailyHistory', 'goalSubject', 'weakSpot', 'todo', 'todoTag', 'todoAssignee', 'reminder'] as const;
 type ModelKey = (typeof MODELS)[number];
 const MODEL_NAMES: Record<ModelKey, string> = {
     subject: 'Subject',
@@ -36,6 +40,7 @@ const MODEL_NAMES: Record<ModelKey, string> = {
     capture: 'Capture',
     revision: 'Revision',
     recallSet: 'RecallSet',
+    recallAttempt: 'RecallAttempt',
     subjectStreak: 'SubjectStreak',
     dailyHistory: 'DailyHistory',
     goalSubject: 'GoalSubject',
@@ -131,7 +136,9 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
     const captureIds = captures.map((c) => c.id);
     const revisions = await db.revision.findMany({ where: { OR: [{ topicId: { in: topicIds } }, { captureId: { in: captureIds } }] } });
     const revisionIds = revisions.map((r) => r.id);
-    const recallSets = await db.recallSet.findMany({ where: { revisionId: { in: revisionIds } } });
+    // Its reviews' sets, and its tests and exams (they hang on the subject or a topic, SET NULL: deleted by hand below).
+    const recallSets = await db.recallSet.findMany({ where: { OR: [{ revisionId: { in: revisionIds } }, { subjectId }, { topicId: { in: topicIds } }] } });
+    const recallAttempts = await db.recallAttempt.findMany({ where: { setId: { in: recallSets.map((s) => s.id) } } });
     const subjectStreaks = await db.subjectStreak.findMany({ where: { subjectId } });
     const dailyHistory = await db.dailyHistory.findMany({ where: { subjectId } });
     const goalSubjects = await db.goalSubject.findMany({ where: { subjectId } });
@@ -182,6 +189,7 @@ async function collect(db: Tx | typeof prisma, userId: string, subjectId: string
             capture: captures as unknown as Row[],
             revision: revisions as unknown as Row[],
             recallSet: recallSets as unknown as Row[],
+            recallAttempt: recallAttempts as unknown as Row[],
             subjectStreak: subjectStreaks as unknown as Row[],
             dailyHistory: dailyHistory as unknown as Row[],
             goalSubject: goalSubjects as unknown as Row[],
@@ -261,6 +269,9 @@ export async function deleteSubjectWithUndo(userId: string, subjectId: string, n
             if (todoIds.length) await tx.todo.deleteMany({ where: { id: { in: todoIds } } }); // labels' links and reminders cascade
             const captureIds = (payload.rows.capture ?? []).map((c) => c.id as string);
             if (captureIds.length) await tx.capture.deleteMany({ where: { id: { in: captureIds } } }); // their revisions cascade
+            // Tests and exams would outlive the subject (their links are SET NULL): they go by hand, their answers cascade.
+            const setIds = (payload.rows.recallSet ?? []).map((s) => s.id as string);
+            if (setIds.length) await tx.recallSet.deleteMany({ where: { id: { in: setIds } } });
             await tx.subject.delete({ where: { id: subjectId } }); // topics, revisions, streak, history, goal links, weak spots cascade
             return { ...row, docCount: docIds.length };
         },
@@ -292,9 +303,12 @@ export async function undoSubjectDeletion(userId: string, deletionId: string, no
             const goals = new Set((await tx.goal.findMany({ where: { userId, id: { in: (payload.rows.goalSubject ?? []).map((g) => g.goalId as string) } }, select: { id: true } })).map((g) => g.id));
             const people = new Set((await tx.user.findMany({ where: { id: { in: (payload.rows.todoAssignee ?? []).map((a) => a.userId as string) } }, select: { id: true } })).map((u) => u.id));
             const tags = new Set((await tx.tag.findMany({ where: { id: { in: (payload.rows.todoTag ?? []).map((t) => t.tagId as string) } }, select: { id: true } })).map((t) => t.id));
+            // A sitting's doc deleted for good since: the sitting comes back without it (its link is SET NULL anyway).
+            const setDocs = new Set((await tx.doc.findMany({ where: { id: { in: (payload.rows.recallSet ?? []).map((s) => s.docId as string).filter(Boolean) } }, select: { id: true } })).map((d) => d.id));
             for (const key of MODELS) {
                 let rows = reviveRows(key, payload.rows[key] ?? []);
                 if (key === 'topic') rows = rows.map((t) => trashMarks(t.docId && !docs.has(t.docId as string) ? { ...t, docId: null } : t, inTrash));
+                if (key === 'recallSet') rows = rows.map((s) => (s.docId && !setDocs.has(s.docId as string) ? { ...s, docId: null } : s));
                 if (key === 'goalSubject') rows = rows.filter((g) => goals.has(g.goalId as string));
                 if (key === 'todoTag') rows = rows.filter((t) => tags.has(t.tagId as string));
                 if (key === 'todoAssignee') rows = rows.filter((a) => people.has(a.userId as string));

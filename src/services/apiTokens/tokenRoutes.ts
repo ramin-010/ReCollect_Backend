@@ -161,6 +161,10 @@ export const TOKEN_ROUTES: readonly TokenRoute[] = [
     route('POST', '/api/lock-pins', 'tasks:write'),
     route('POST', '/api/lock-pins/clear', 'tasks:write'),
     route('GET', '/api/topics/:id/recall', 'read'),
+    // QUIZ_TESTS_PLAN §4.7, §5.3: a test or an exam a chat ran and scored (record_test), and reading tests.
+    route('POST', '/api/agent/tests', 'learning:write'),
+    route('GET', '/api/tests', 'read'),
+    route('GET', '/api/tests/summary', 'read'),
     route('GET', '/api/agent/docs/:id/sharing', 'read'),
     route('POST', '/api/revisions/spread', 'learning:write'),
     // Stage 6: the phone's wallpaper and widget (an automation app fetches them with a read token).
@@ -245,6 +249,7 @@ export const LOGGED: Readonly<Record<string, AgentEditKind>> = {
     'POST /api/agent/pocket/:id/delete': 'pocket_delete',
     'PATCH /api/agent/subjects/:id': 'subject_update',
     'POST /api/agent/subjects/:id/delete': 'subject_delete',
+    'POST /api/agent/tests': 'test_record',
     'POST /api/subjects': 'subject_create',
     'POST /api/topics': 'revision_schedule',
     'POST /api/revisions/start': 'revision_schedule',

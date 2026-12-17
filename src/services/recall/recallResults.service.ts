@@ -3,12 +3,14 @@
 // half right with the grader's words, and the topic's open weak spots. So a chat can quiz him on
 // exactly what he misses. Never the answer keys. QUIZ_TESTS_PLAN §5.3 (stage 2): also the quiz settings the topic's
 // quizzes follow (its subject's six values, effective) and that subject, so a chat asks as many and as hard as set.
+// Stage 3: `sets` are review sittings only (kind review), and `tests` lists the lesson's last tests beside them.
 //
 //   GET /api/topics/:id/recall   read   (a topic id, or ?by=doc with the doc's id)
 import { prisma } from '../../db/prisma';
 import { notFound } from '../learning/http';
 import { settingsFor } from './material';
 import type { QuizSettings } from './quizSettings';
+import { TOPIC_TESTS_MAX, testsOfDoc, type TestJson } from './testResults.service';
 
 const SETS_MAX = 5;
 
@@ -17,6 +19,8 @@ export interface RecallResultsJson {
     /** The subject whose settings these are (null: none, so the defaults). */
     subject: { _id: string; name: string } | null;
     settings: QuizSettings;
+    /** The lesson's last tests, newest first (none when the topic has no doc). */
+    tests: TestJson[];
     sets: Array<{
         finishedAt: string;
         cycle: number;
@@ -38,10 +42,11 @@ export async function recallResults(userId: string, id: string, by: 'topic' | 'd
         select: { id: true, title: true, docId: true, subjectId: true, doc: { select: { title: true } } },
     });
     if (!topic) throw notFound();
-    const [quiz, sets, spots] = await Promise.all([
+    const [quiz, tests, sets, spots] = await Promise.all([
         settingsFor(userId, { subjectId: topic.subjectId }),
+        topic.docId ? testsOfDoc(userId, topic.docId, TOPIC_TESTS_MAX) : Promise.resolve([]),
         prisma.recallSet.findMany({
-            where: { userId, finishedAt: { not: null }, revision: { topicId: topic.id } },
+            where: { userId, kind: 'review', finishedAt: { not: null }, revision: { topicId: topic.id } },
             orderBy: { finishedAt: 'desc' },
             take: SETS_MAX,
             select: { finishedAt: true, cycleNumber: true, result: true, questions: true, attempts: { select: { questionId: true, grade: true, feedback: true } } },
@@ -52,6 +57,7 @@ export async function recallResults(userId: string, id: string, by: 'topic' | 'd
         topic: { _id: topic.id, title: topic.doc?.title || topic.title, docId: topic.docId },
         subject: quiz.subjectId && quiz.subject !== null ? { _id: quiz.subjectId, name: quiz.subject } : null,
         settings: quiz.settings,
+        tests,
         sets: sets.map((s) => {
             const questions = (Array.isArray(s.questions) ? s.questions : []) as unknown as Question[];
             const prompt = new Map(questions.map((q) => [q.id, q.prompt]));

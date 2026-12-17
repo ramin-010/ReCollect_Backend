@@ -101,7 +101,8 @@ export async function getStand(userId: string, now: Date = new Date(), lensAsked
         prisma.goalMilestone.findMany({ where: { goal: { userId }, done: true, doneAt: { gte: fromAt } }, select: { doneAt: true, title: true, goal: { select: { title: true } } } }),
         prisma.weakSpot.findMany({ where: { userId, OR: [{ createdAt: { gte: fromAt } }, { clearedAt: { gte: fromAt } }] }, select: { createdAt: true, clearedAt: true } }),
         prisma.weakSpot.count({ where: { userId, status: 'open' } }),
-        prisma.recallSet.findMany({ where: { userId, finishedAt: { gte: fromAt }, result: { not: null } }, select: { finishedAt: true, result: true } }),
+        // Review sittings only (QUIZ_TESTS_PLAN §3): tests and exams are not on Where you stand (§1).
+        prisma.recallSet.findMany({ where: { userId, kind: 'review', finishedAt: { gte: fromAt }, result: { not: null } }, select: { finishedAt: true, result: true } }),
         prisma.doc.findMany({
             where: { userId, trashedAt: null, isArchived: false, OR: [{ createdAt: { gte: fromAt } }, { updatedAt: { gte: fromAt } }] },
             select: { createdAt: true, updatedAt: true },

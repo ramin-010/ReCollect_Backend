@@ -25,6 +25,7 @@ import * as tasks from '../controllers/learning/tasks.controller';
 import * as decisions from '../controllers/learning/decisions.controller';
 import * as actions from '../controllers/actions.controller';
 import * as managerTools from '../controllers/learning/managerTools.controller';
+import * as tests from '../controllers/tests.controller';
 import { learningUploadMiddleware } from '../services/learningDb/uploads.service';
 
 const router = express.Router();
@@ -75,6 +76,9 @@ router.patch('/topics/:id/path', auth, idempotency, agentLog.logTopicUpdate, pat
 router.get('/topics/statuses', auth, items.topicStatusesHandler);
 router.get('/topics/by-doc/:docId', auth, items.topicByDocHandler);
 router.get('/topics/:id/recall', auth, managerTools.recallResultsHandler); // results and weak answers (get_recall)
+// QUIZ_TESTS_PLAN §5.3: tests and exams, read (the app, and agents' get_quiz_results); the summary before any /tests/:id.
+router.get('/tests/summary', auth, tests.testSummaryHandler);
+router.get('/tests', auth, tests.docTestsHandler);
 router.post('/topics', auth, idempotency, agentLog.logTopicCreate, items.createTopicHandler);
 router.patch('/topics/:id', auth, items.updateTopicHandler);
 router.delete('/topics/:id', auth, items.deleteTopicHandler);

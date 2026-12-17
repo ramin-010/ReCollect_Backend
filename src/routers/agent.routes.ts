@@ -37,6 +37,7 @@ import { addNote, listNotes, putCard, removeNote, updateNote } from '../controll
 import { deletePocket, deleteSubject, listPocket, updatePocket, updateSubject } from '../controllers/agentPocket.controller';
 import { attachFile, noteFileBody, readFile, removeFile } from '../controllers/agentNoteFiles.controller';
 import { deleteDecision, deleteSession, deleteTask, removeTopic, stopRevision, uncompleteRevision, updateSession } from '../controllers/agentLifecycle.controller';
+import { recordTest } from '../controllers/tests.controller';
 
 const router = express.Router();
 
@@ -87,6 +88,8 @@ router.post('/pocket/:id/delete', requireScope('learning:write'), idempotency, d
 // A subject renamed or described; deleted at once when it holds nothing, else a card that waits for their tap.
 router.patch('/subjects/:id', requireScope('learning:write'), idempotency, updateSubject);
 router.post('/subjects/:id/delete', requireScope('learning:write'), idempotency, deleteSubject);
+// QUIZ_TESTS_PLAN §4.7: a test (a doc) or an exam (a subject) the chat asked and scored; Kaaga works out the percent.
+router.post('/tests', requireScope('learning:write'), idempotency, recordTest);
 // Who can see a doc of his (get_sharing, read only): published or not, the people, the requests.
 router.get('/docs/:id/sharing', requireScope('read'), handler(async (req, res) => ok(res, await docSharingForAgent(requireUser(req).id, param(req, 'id')))));
 

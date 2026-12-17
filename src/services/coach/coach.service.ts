@@ -78,8 +78,9 @@ export async function loadCoachRows(userId: string, ctx: { today: DayString; tz:
             },
         }),
         prisma.revision.count({ where: { userId, status: 'pending', scheduledFor: { lt: toDbDay(w.weekStart) }, AND: [LIVE_REVIEWS] } }),
+        // Review sittings only (QUIZ_TESTS_PLAN §3): a test or an exam is not a review.
         prisma.recallSet.findMany({
-            where: { userId, status: 'ready', OR: [{ finishedAt: instants }, { attempts: { some: { createdAt: instants } } }] },
+            where: { userId, kind: 'review', status: 'ready', OR: [{ finishedAt: instants }, { attempts: { some: { createdAt: instants } } }] },
             select: {
                 questions: true,
                 finishedAt: true,

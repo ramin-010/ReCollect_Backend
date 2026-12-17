@@ -1,6 +1,6 @@
 // A finished review's result and its effect (src/services/recall/outcome.ts). No database.
 import { describe, expect, it } from 'vitest';
-import { AGAIN_IN_DAYS, countGrades, intendedEffect, parseStoredOutcome, recallResult, type RecallCounts } from '../../../src/services/recall/outcome';
+import { AGAIN_IN_DAYS, countGrades, intendedEffect, parseStoredOutcome, recallResult, scorePct, testVerdict, type RecallCounts } from '../../../src/services/recall/outcome';
 
 const c = (strong: number, partial: number, weak: number): RecallCounts => ({ strong, partial, weak });
 
@@ -81,5 +81,40 @@ describe('parseStoredOutcome', () => {
         expect(parseStoredOutcome({ result: 'weak', effect: { kind: 'later', nextDay: null }, counts: c(0, 0, 1) })).toBeNull();
         expect(parseStoredOutcome({ result: 'weak', effect: { kind: 'tomorrow', nextDay: 5 }, counts: c(0, 0, 1) })).toBeNull();
         expect(parseStoredOutcome({ result: 'weak', effect: { kind: 'tomorrow', nextDay: null }, counts: { strong: 1 } })).toBeNull();
+    });
+
+    it("a test's outcome (QUIZ_TESTS_PLAN §4.4): moves nothing, keeps its percent, mark, verdict, due review and lessons", () => {
+        const test = { result: 'partial', effect: { kind: 'none', nextDay: null }, counts: c(5, 2, 1), scorePct: 75, passMark: 70, passed: true, review: { revisionId: 'rev1' } };
+        expect(parseStoredOutcome(JSON.parse(JSON.stringify(test)))).toEqual(test);
+        const exam = { ...test, review: null, lessons: [{ docId: 'd1', title: 'CAP', counts: c(1, 1, 0), scorePct: 75 }, { docId: 5, title: 'bad' }] };
+        expect(parseStoredOutcome(exam)).toEqual({ ...test, review: null, lessons: [{ docId: 'd1', title: 'CAP', counts: c(1, 1, 0), scorePct: 75 }] });
+        // A malformed extra field is dropped, never the outcome.
+        expect(parseStoredOutcome({ ...test, scorePct: 'high', passed: 1 })).toEqual({ result: 'partial', effect: { kind: 'none', nextDay: null }, counts: c(5, 2, 1), passMark: 70, review: { revisionId: 'rev1' } });
+    });
+});
+
+describe('the percent and the verdict (QUIZ_TESTS_PLAN §4.4, Q7)', () => {
+    it.each([
+        [c(0, 0, 0), 0], // no questions
+        [c(0, 4, 0), 50], // all partial: each counts a half
+        [c(5, 2, 1), 75], // 8 questions, two partial, one weak: 6 of 8
+        [c(6, 1, 1), 81], // 6½ of 8 = 81.25
+        [c(2, 0, 1), 67], // 66.67 rounds up
+        [c(1, 1, 2), 38], // 37.5 rounds up (whole-number maths, never 37.499…)
+        [c(3, 0, 0), 100],
+        [c(0, 0, 3), 0],
+    ] as const)('%o → %i%%', (counts, pct) => {
+        expect(scorePct(counts)).toBe(pct);
+    });
+
+    it('passed when the percent is at or above the mark; judged on the rounded percent', () => {
+        expect(testVerdict(c(7, 0, 3), 70)).toEqual({ scorePct: 70, passed: true }); // the mark exactly met
+        expect(testVerdict(c(6, 1, 3), 70)).toEqual({ scorePct: 65, passed: false });
+        expect(testVerdict(c(0, 4, 0), 50)).toEqual({ scorePct: 50, passed: true });
+        expect(testVerdict(c(0, 0, 0), 50)).toEqual({ scorePct: 0, passed: false });
+        // 69.5 shows as 70, and 70 passes a mark of 70.
+        expect(testVerdict(c(27, 1, 12), 70)).toEqual({ scorePct: 69, passed: false }); // 27.5 / 40 = 68.75
+        expect(testVerdict(c(13, 1, 6), 70)).toEqual({ scorePct: 68, passed: false }); // 13.5 / 20 = 67.5 → 68
+        expect(testVerdict(c(69, 1, 30), 70)).toEqual({ scorePct: 70, passed: true }); // 69.5 / 100 → 70
     });
 });

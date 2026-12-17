@@ -41,6 +41,7 @@ import { undoNoteEdit } from './agentNotes.service';
 import { undoCardPointer } from './docCard';
 import { undoDecisionDelete, undoRevisionStop, undoRevisionUncomplete, undoSessionDelete, undoSessionUpdate, undoTaskDelete, undoTopicDelete } from './agentLifecycle.service';
 import { undoFolderCreate, undoFolderDelete, undoFolderUpdate } from './agentFolders.service';
+import { undoTestRecord } from '../recall/tests.service';
 
 export const EDITS_LIMIT_DEFAULT = 20;
 export const EDITS_LIMIT_MAX = 100;
@@ -358,13 +359,9 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
     folder_create: ({ userId, id, data }) => undoFolderCreate(userId, id, data),
     folder_update: ({ userId, id, data }) => undoFolderUpdate(userId, id, data),
     folder_delete: ({ userId, data }) => undoFolderDelete(userId, data),
-    // QUIZ_TESTS_PLAN: test_record came with stage 1's migration; record_test and its Undo (§4.7) are stage 3.
-    test_record: notYetUndoable,
+    // QUIZ_TESTS_PLAN §4.7: a test a chat recorded goes, with the weak spots it opened that are still open.
+    test_record: ({ userId, data }) => undoTestRecord(userId, data),
 };
-
-async function notYetUndoable(): Promise<void> {
-    throw new ErrorResponse(409, 'This edit cannot be undone');
-}
 
 async function performUndo(userId: string, edit: AgentEdit, now: Date): Promise<void> {
     const undo = UNDO[edit.kind];
