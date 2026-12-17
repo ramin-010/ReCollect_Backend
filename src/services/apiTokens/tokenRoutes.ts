@@ -60,6 +60,10 @@ export const TOKEN_ROUTES: readonly TokenRoute[] = [
     route('POST', '/api/agent/docs/:id/restore', 'docs:write'),
     route('POST', '/api/agent/docs/:id/canvas/:canvasId', 'docs:write'),
     route('GET', '/api/agent/docs/:id/preview', 'read'),
+    // DOC_FOLDERS_PLAN §4.3 (12-18): folders of docs (create_folder, rename_folder, delete_folder).
+    route('POST', '/api/agent/doc-folders', 'docs:write'),
+    route('PATCH', '/api/agent/doc-folders/:id', 'docs:write'),
+    route('POST', '/api/agent/doc-folders/:id/delete', 'docs:write'),
     // STUDY_FLOW_PLAN (11-23): a lesson's revision card; the notes and links on a lesson or a subject.
     route('PUT', '/api/agent/docs/:id/card', 'docs:write'),
     route('GET', '/api/agent/notes', 'read'),
@@ -225,6 +229,9 @@ export const LOGGED: Readonly<Record<string, AgentEditKind>> = {
     'PATCH /api/agent/docs/:id/blocks/:blockId': 'doc_blocks',
     'POST /api/agent/docs/:id/part': 'doc_blocks',
     'POST /api/agent/docs/:id/canvas/:canvasId': 'doc_canvas_update',
+    'POST /api/agent/doc-folders': 'folder_create',
+    'PATCH /api/agent/doc-folders/:id': 'folder_update',
+    'POST /api/agent/doc-folders/:id/delete': 'folder_delete',
     // STUDY_FLOW_PLAN: the card is a doc change (its pointer goes back with Undo); a note's add, change, move, merge
     // and removal are pocket_add rows with undoData.note (no new enum value).
     'PUT /api/agent/docs/:id/card': 'doc_blocks',

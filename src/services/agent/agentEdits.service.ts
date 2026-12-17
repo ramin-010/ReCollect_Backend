@@ -14,6 +14,8 @@
 //   milestone_remove / focus_remove   the row comes back with its id (a milestone only if its goal is still there)
 //   revision_schedule                 the scheduled revisions go (409 once one was done)
 //   subject_create                    the subject goes (409 once it holds topics or notes)
+//   folder_create / folder_update / folder_delete   a folder of docs goes, gets its old name back, or comes back with
+//                                     its id and its docs (agentFolders.service.ts)
 // A row someone already deleted counts as undone. Each edit can be undone once.
 import { removeTopicKeepingNotes } from '../learningDb/items.service';
 import { parseStoredRows, restoreItemRevisions, undoScheduleChange } from '../learningDb/revisions.service';
@@ -38,6 +40,7 @@ import { undoMemoryClose } from '../buddy/memory.service';
 import { undoNoteEdit } from './agentNotes.service';
 import { undoCardPointer } from './docCard';
 import { undoDecisionDelete, undoRevisionStop, undoRevisionUncomplete, undoSessionDelete, undoSessionUpdate, undoTaskDelete, undoTopicDelete } from './agentLifecycle.service';
+import { undoFolderCreate, undoFolderDelete, undoFolderUpdate } from './agentFolders.service';
 
 export const EDITS_LIMIT_DEFAULT = 20;
 export const EDITS_LIMIT_MAX = 100;
@@ -350,11 +353,11 @@ const UNDO: Record<AgentEditKind, (ctx: UndoContext) => Promise<void>> = {
     revision_uncomplete: ({ userId, id, now }) => undoRevisionUncomplete(userId, id, now),
     session_update: ({ userId, id, data }) => undoSessionUpdate(userId, id, data),
     session_delete: ({ userId, id, data }) => undoSessionDelete(userId, id, data),
-    // DOC_FOLDERS_PLAN: the folder kinds came with stage 1's migration; no route writes them until stage 3, which
-    // replaces these with the real Undo (§4.3).
-    folder_create: notYetUndoable,
-    folder_update: notYetUndoable,
-    folder_delete: notYetUndoable,
+    // DOC_FOLDERS_PLAN §4.3: a folder an agent made goes (its docs stay; one taken from another folder goes back there),
+    // a rename goes back unless renamed since, a deleted folder comes back with its id and its docs still loose.
+    folder_create: ({ userId, id, data }) => undoFolderCreate(userId, id, data),
+    folder_update: ({ userId, id, data }) => undoFolderUpdate(userId, id, data),
+    folder_delete: ({ userId, data }) => undoFolderDelete(userId, data),
     // QUIZ_TESTS_PLAN: test_record came with stage 1's migration; record_test and its Undo (§4.7) are stage 3.
     test_record: notYetUndoable,
 };

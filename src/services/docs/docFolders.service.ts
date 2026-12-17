@@ -7,6 +7,8 @@
 //   DELETE /api/doc-folders/:id                      deletes it; its docs stay, at the top level → { _id, name, docIds }
 // Every write takes the owner's tree lock (lockTrees, as moveDoc does), so a name check, a filing and a move never
 // interleave. Filing writes Doc.folderId with raw SQL: a doc's updatedAt stays (where it sits is not the doc).
+// Agents make, rename and delete folders through /api/agent/doc-folders (../agent/agentFolders.service.ts, stage 3):
+// the same functions, each with its edit-log row written in the write's own transaction.
 import { Prisma } from '@prisma/client';
 import { prisma, type DbClient } from '../../db/prisma';
 import { isUniqueViolation } from '../../db/errors';
@@ -105,8 +107,22 @@ export interface CreateFolderInput {
     id?: string | undefined;
 }
 
+/**
+ * DOC_FOLDERS_PLAN §4.3 (stage 3): an agent's folder write logs its AgentEdit in the write's own transaction, so a
+ * change is never left without its Undo row (and a failed log takes the change back).
+ */
+export type FolderLog<T> = (tx: DbClient, change: T) => Promise<void>;
+
+/** What createFolder did: the docs it filed, and the other folder each of them left (an Undo puts them back there). */
+export interface FolderMade {
+    id: string;
+    name: string;
+    filed: string[];
+    from: Array<{ id: string; folderId: string }>;
+}
+
 /** POST /api/doc-folders. 409 FOLDER_EXISTS on a name he has (any case) or an id that exists. */
-export async function createFolder(userId: string, input: CreateFolderInput): Promise<DocFolderJson> {
+export async function createFolder(userId: string, input: CreateFolderInput, log?: FolderLog<FolderMade>): Promise<DocFolderJson> {
     const name = normalizeFolderName(input.name);
     const restoreId = input.id;
     if (restoreId !== undefined && !isAcceptableFolderId(restoreId)) throw new LearningHttpError(400, 'INVALID_INPUT', 'id is a folder id (letters and digits)');
@@ -118,7 +134,13 @@ export async function createFolder(userId: string, input: CreateFolderInput): Pr
             if (restoreId && (await tx.docFolder.findUnique({ where: { id: restoreId }, select: { id: true } }))) throw new LearningHttpError(409, 'FOLDER_EXISTS', 'That folder exists already');
             await assertNameFree(userId, name, tx);
             const row = await tx.docFolder.create({ data: { userId, name, ...(restoreId ? { id: restoreId } : {}) }, select: { id: true } });
+            // The docs fileDocs takes (the same test), read first for the log: where each one was.
+            const taking =
+                log && input.docIds?.length
+                    ? await tx.doc.findMany({ where: { id: { in: [...input.docIds] }, userId, parentId: null, ...(restoreId ? { folderId: null } : {}) }, select: { id: true, folderId: true } })
+                    : [];
             await fileDocs(userId, row.id, input.docIds ?? [], tx, !!restoreId);
+            if (log) await log(tx, { id: row.id, name, filed: taking.map((d) => d.id), from: taking.flatMap((d) => (d.folderId ? [{ id: d.id, folderId: d.folderId }] : [])) });
             return row.id;
         });
     } catch (err) {
@@ -128,15 +150,17 @@ export async function createFolder(userId: string, input: CreateFolderInput): Pr
     return folderJson(userId, id);
 }
 
-/** PATCH /api/doc-folders/:id { name }. Its own name in another case is allowed. */
-export async function renameFolder(userId: string, folderId: string, rawName: unknown): Promise<DocFolderJson> {
+/** PATCH /api/doc-folders/:id { name }. Its own name in another case is allowed. `log` runs only when the name changed. */
+export async function renameFolder(userId: string, folderId: string, rawName: unknown, log?: FolderLog<{ id: string; before: string; after: string }>): Promise<DocFolderJson> {
     const name = normalizeFolderName(rawName);
     try {
         await prisma.$transaction(async (tx) => {
             await lockTrees(tx, userId);
             const folder = await ownFolder(userId, folderId, tx);
             await assertNameFree(userId, name, tx, folder.id);
-            if (folder.name !== name) await tx.docFolder.update({ where: { id: folder.id }, data: { name }, select: { id: true } });
+            if (folder.name === name) return;
+            await tx.docFolder.update({ where: { id: folder.id }, data: { name }, select: { id: true } });
+            if (log) await log(tx, { id: folder.id, before: folder.name, after: name });
         });
     } catch (err) {
         if (isUniqueViolation(err)) throw folderExists(name);
@@ -150,12 +174,28 @@ export async function renameFolder(userId: string, folderId: string, rawName: un
  * folderId to null; their updatedAt stays). Answers what Undo needs: the id, the name and every doc that was in it
  * (those in the trash too, so a later restore lands in the folder again).
  */
-export async function deleteFolder(userId: string, folderId: string): Promise<{ _id: string; name: string; docIds: string[] }> {
+export async function deleteFolder(userId: string, folderId: string, log?: FolderLog<{ id: string; name: string; docIds: string[] }>): Promise<{ _id: string; name: string; docIds: string[] }> {
     return prisma.$transaction(async (tx) => {
         await lockTrees(tx, userId);
         const folder = await ownFolder(userId, folderId, tx);
         const docs = await tx.doc.findMany({ where: { folderId: folder.id, userId }, select: { id: true }, orderBy: { id: 'asc' } });
         await tx.docFolder.delete({ where: { id: folder.id }, select: { id: true } });
-        return { _id: folder.id, name: folder.name, docIds: docs.map((d) => d.id) };
+        const docIds = docs.map((d) => d.id);
+        if (log) await log(tx, { id: folder.id, name: folder.name, docIds });
+        return { _id: folder.id, name: folder.name, docIds };
     });
+}
+
+/**
+ * DOC_FOLDERS_PLAN §4.2: the folder of each of these docs that sits in one: his own top-level docs only (F4: a doc
+ * shared with him never shows its owner's folder). Pass the top of each doc's trail (or the doc itself).
+ */
+export async function folderNamesFor(userId: string, rootIds: readonly string[], db: DbClient = prisma): Promise<Map<string, { id: string; name: string }>> {
+    const ids = [...new Set(rootIds)];
+    if (!ids.length) return new Map();
+    const rows = await db.doc.findMany({
+        where: { id: { in: ids }, userId, parentId: null, folderId: { not: null } },
+        select: { id: true, folder: { select: { id: true, name: true, userId: true } } },
+    });
+    return new Map(rows.flatMap((r) => (r.folder && r.folder.userId === userId ? [[r.id, { id: r.folder.id, name: r.folder.name }] as const] : [])));
 }

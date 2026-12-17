@@ -25,6 +25,7 @@ import {
 import { EDITS_LIMIT_MAX, listAgentEdits, markAgentEditsSeen, takeBackAgentEdit, undoAgentEdit } from '../services/agent/agentEdits.service';
 import { previewCanvasForAgent, updateCanvasForAgent } from '../services/agent/agentCanvas.service';
 import { drawForAgent, inkRequest } from '../services/agent/agentDrawing.service';
+import { createFolderForAgent, deleteFolderForAgent, renameFolderForAgent } from '../services/agent/agentFolders.service';
 import { handler, ok, param, parse, zId } from './learning/common';
 
 /** Agent Markdown is capped (a doc this long is a mistake, and it is held in memory twice). */
@@ -78,7 +79,7 @@ const createSchema = z.object({
     subjectId: zId.optional(),
     topicId: zId.optional(),
     revise: z.boolean().optional(),
-    // DOC_PAGES_PLAN: a page inside a doc of theirs.
+    // DOC_PAGES_PLAN: a page inside a doc of theirs; DOC_FOLDERS_PLAN F9: or a folder's id (the doc goes in it).
     parentId: zId.optional(),
 });
 
@@ -93,7 +94,8 @@ const updateDocSchema = z
         title: z.string().trim().min(1, 'title cannot be empty').max(AGENT_TITLE_MAX).optional(),
         subjectId: zId.optional(),
         topicId: zId.optional(),
-        // DOC_PAGES_PLAN §3.4: move it inside a doc (null: the top level), after one of its pages or at the 'start'.
+        // DOC_PAGES_PLAN §3.4: move it inside a doc (null: the top level, out of any folder), after one of its pages or at
+        // the 'start'; DOC_FOLDERS_PLAN F9: a folder's id puts it in that folder, at the top level.
         parentId: zId.nullable().optional(),
         after: z.union([z.literal('start'), zId]).optional(),
     })
@@ -137,6 +139,29 @@ const replaceSectionSchema = z.object({
 export const replaceSection = handler(async (req, res) => {
     const { heading, markdown: md } = parse(replaceSectionSchema, req.body);
     ok(res, await replaceSectionForAgent(agentActor(req), param(req, 'id'), heading, md));
+});
+
+// ─── Folders of docs (DOC_FOLDERS_PLAN §4.3) ──────────────────────────
+
+// The name is tidied and checked by the service (1-80 characters once its spaces are collapsed).
+const folderName = z.string().max(400);
+const createFolderSchema = z.object({ name: folderName, docIds: z.array(zId).max(500).optional() }).strict();
+const renameFolderSchema = z.object({ name: folderName }).strict();
+
+/** POST /api/agent/doc-folders { name, docIds? } → 201 { id, name, docs, skipped?, editId } */
+export const createDocFolder = handler(async (req, res) => {
+    ok(res, await createFolderForAgent(agentActor(req), parse(createFolderSchema, req.body)), 201);
+});
+
+/** PATCH /api/agent/doc-folders/:id { name } → { id, name, before, docs, editId } (editId null: it had that name) */
+export const renameDocFolder = handler(async (req, res) => {
+    const { name } = parse(renameFolderSchema, req.body);
+    ok(res, await renameFolderForAgent(agentActor(req), param(req, 'id'), name));
+});
+
+/** POST /api/agent/doc-folders/:id/delete → { id, name, docs, editId } (its docs stay, at the top level) */
+export const deleteDocFolder = handler(async (req, res) => {
+    ok(res, await deleteFolderForAgent(agentActor(req), param(req, 'id')));
 });
 
 // ─── Canvas boards by id ──────────────────────────────────────────────

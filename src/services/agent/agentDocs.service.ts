@@ -12,8 +12,9 @@
 // the ```canvas fence), writes lay out the diagrams of the text form first (../docs/diagram), then
 // absorb each board into the doc's canvas maps in the same transaction as the blocks, so Undo
 // takes both back. A write that makes canvases answers with a report per canvas (`canvases`).
-import { assertParentForNewPage, lessonOf, moveDoc, nextPosition, pagesInside, pagesOf, placeAt, trailFor, type MoveResult } from '../docs/docTree.service';
+import { assertParentForNewPage, lessonOf, moveDoc, nextPosition, pagesInside, pagesOf, pathsFor, placeAt, trailFor, type MoveResult } from '../docs/docTree.service';
 import { accessibleDocWhere } from '../docs/docPermissions';
+import { folderNamesFor, listFolders, ownFolder } from '../docs/docFolders.service';
 import { searchTextOf } from '../docs/docSearch.service';
 import type { AgentEdit, Prisma } from '@prisma/client';
 import { hasRevisionCard } from './docCard';
@@ -66,8 +67,20 @@ export interface AgentDocListItem {
     subject: string | null;
     updatedAt: Date;
     snippet: string;
-    /** DOC_PAGES_PLAN §3.4: the titles of the docs above it, root first. */
+    /** DOC_PAGES_PLAN §3.4: the titles of the docs above it, root first; DOC_FOLDERS_PLAN §5.1: led by the name of the
+     *  folder its top doc is in (so an older MCP prints the folder too). */
     path: string[];
+    /** DOC_FOLDERS_PLAN §4.3: the folder of its top doc (theirs only), or null. */
+    folder: { id: string; name: string } | null;
+}
+
+/** The folder each doc sits in through the top of its trail (or itself): theirs only (F4). */
+async function foldersOf(userId: string, docIds: readonly string[]): Promise<Map<string, { id: string; name: string }>> {
+    if (!docIds.length) return new Map();
+    const paths = await pathsFor(docIds, userId);
+    const topOf = new Map(docIds.map((id) => [id, paths.get(id)?.[0]?.id ?? id]));
+    const named = await folderNamesFor(userId, [...topOf.values()]);
+    return new Map(docIds.flatMap((id) => (named.has(topOf.get(id)!) ? [[id, named.get(topOf.get(id)!)!] as const] : [])));
 }
 
 /**
@@ -77,15 +90,21 @@ export interface AgentDocListItem {
  */
 export async function searchDocsForAgent(userId: string, options: { query?: string | undefined; limit?: number | undefined }): Promise<AgentDocListItem[]> {
     const hits = await searchDocs(userId, options);
-    const subjects = await subjectsOf(userId, hits.map((h) => h.id));
-    return hits.map((hit) => ({
-        id: hit.id,
-        title: hit.title,
-        subject: subjects.get(hit.id)?.name ?? null,
-        updatedAt: hit.updatedAt,
-        snippet: hit.snippet,
-        path: hit.path,
-    }));
+    const ids = hits.map((h) => h.id);
+    const [subjects, folders] = await Promise.all([subjectsOf(userId, ids), foldersOf(userId, ids)]);
+    return hits.map((hit) => {
+        const folder = folders.get(hit.id) ?? null;
+        return {
+            id: hit.id,
+            title: hit.title,
+            subject: subjects.get(hit.id)?.name ?? null,
+            updatedAt: hit.updatedAt,
+            snippet: hit.snippet,
+            // The shared search's path holds docs only (stage 2 may put the folder there for the app; then take it out here).
+            path: folder ? [folder.name, ...hit.path] : hit.path,
+            folder,
+        };
+    });
 }
 
 /**
@@ -134,11 +153,15 @@ export async function readDocForAgent(userId: string, docId: string) {
     const notes = topic || lesson ? await prisma.capture.count({ where: { userId, topicId: topic?.id ?? lesson!.topicId } }) : 0;
     // DOC_PAGES_PLAN §3.4: where it sits (the docs above it they can open) and the pages inside it.
     const [path, pages] = await Promise.all([trailFor(doc.id, userId), pagesOf(doc.id, userId)]);
+    // DOC_FOLDERS_PLAN §4.3: the folder of the doc at the top of its trail (or its own), theirs only.
+    const top = path[0]?.id ?? doc.id;
+    const folder = (await folderNamesFor(userId, [top])).get(top) ?? null;
     const drawingIds = canvasNodesIn(json).filter(n => n.attrs?.notebookDrawing).map(n => String(n.attrs?.canvasId));
     return {
         id: doc.id,
         title,
         path,
+        folder,
         pages: pages.map((p) => ({ id: p.id, title: p.title, pages: p.pages })),
         lesson: lesson ? { docId: lesson.docId, title: lesson.title } : null,
         markdown: docJsonToMarkdown(json),
@@ -166,6 +189,8 @@ export interface CreateAgentDocInput {
     checkMermaid?: boolean | undefined;
     /** DOC_PAGES_PLAN: a page inside this doc (the user's own, not in the trash). */
     parentId?: string | undefined;
+    /** DOC_FOLDERS_PLAN F9: a top-level doc in this folder of theirs (not with parentId). */
+    folderId?: string | undefined;
 }
 
 /** A doc made by createDocFromMarkdown. */
@@ -227,9 +252,20 @@ export async function createDocFromMarkdown(userId: string, input: CreateAgentDo
     const canvasIds = canvasIdsOf(blocks);
     const yjsState = blocksDocState(blocks, boards, { title, coverImage: null });
     // DOC_PAGES_PLAN §3.4: a page goes after its parent's last page, shared with the parent's people (D6).
+    if (input.parentId && input.folderId) throw new ErrorResponse(400, 'A page sits inside its doc, not in a folder: give parentId or folderId, not both');
     const parent = input.parentId ? await assertParentForNewPage(userId, input.parentId) : null;
+    // DOC_FOLDERS_PLAN F9: a top-level doc in a folder of theirs.
+    const folder = input.folderId ? await ownFolder(userId, input.folderId) : null;
     const doc = await prisma.doc.create({
-        data: { userId, title, yjsState, previewState: generatePreviewState(yjsState), cloudImages: [], ...(parent ? { parentId: parent.id, position: await nextPosition(parent.id) } : {}) },
+        data: {
+            userId,
+            title,
+            yjsState,
+            previewState: generatePreviewState(yjsState),
+            cloudImages: [],
+            ...(parent ? { parentId: parent.id, position: await nextPosition(parent.id) } : {}),
+            ...(folder ? { folderId: folder.id } : {}),
+        },
         select: { id: true, title: true },
     });
     if (parent) {
@@ -277,20 +313,37 @@ export async function createDocFromMarkdown(userId: string, input: CreateAgentDo
     }
 }
 
+/**
+ * DOC_FOLDERS_PLAN §4.3 (F9): agents name a folder where they name a doc to put a doc in (parentId). The id is looked
+ * up as a doc first (`docs`: which docs count), then as a folder of theirs: the folder, null for a doc, or 404 in the
+ * doc's words with "or folder" added.
+ */
+async function folderInsteadOfDoc(userId: string, id: string, docs: Prisma.DocWhereInput, missing: string): Promise<{ id: string; name: string } | null> {
+    if (await prisma.doc.findFirst({ where: { id, ...docs }, select: { id: true } })) return null;
+    const folder = await prisma.docFolder.findFirst({ where: { id, userId }, select: { id: true, name: true } });
+    if (!folder) throw new ErrorResponse(404, missing);
+    return folder;
+}
+
 /** POST /api/agent/docs: createDocFromMarkdown plus the agent edit log line (Undo archives it). */
 export async function createDocForAgent(actor: AgentActor, input: CreateAgentDocInput) {
     let editId = '';
     let parentTitle: string | null = null;
+    // Any doc with that id is the parent (its own refusals: someone else's, in the trash); else a folder of theirs.
+    const folder = input.parentId ? await folderInsteadOfDoc(actor.userId, input.parentId, {}, 'The doc or folder to put this page inside was not found') : null;
+    const target: CreateAgentDocInput = folder ? { ...input, parentId: undefined, folderId: folder.id } : input;
     // Agents always get the Mermaid check, whatever the request carried.
-    const { attached: _undoOnly, ...doc } = await createDocFromMarkdown(actor.userId, { ...input, checkMermaid: true }, async (made) => {
+    const { attached: _undoOnly, ...doc } = await createDocFromMarkdown(actor.userId, { ...target, checkMermaid: true }, async (made) => {
         const onPath = made.attached ? ' as a topic of its path' : '';
-        const inside = input.parentId ? (await prisma.doc.findUnique({ where: { id: input.parentId }, select: { title: true } }))?.title : null;
+        const inside = target.parentId ? (await prisma.doc.findUnique({ where: { id: target.parentId }, select: { title: true } }))?.title : null;
         parentTitle = inside ?? null;
-        const summary = `Created ${quoted(made.title)}${inside ? ` inside ${quoted(inside, 60)}` : ''}${made.subject ? ` in ${made.subject.name}` : ''}${onPath}${input.revise ? ' and scheduled it for revision' : ''}`;
+        const where = inside ? ` inside ${quoted(inside, 60)}` : folder ? ` in the folder ${quoted(folder.name, 60)}` : '';
+        const summary = `Created ${quoted(made.title)}${where}${made.subject ? ` in ${made.subject.name}` : ''}${onPath}${input.revise ? ' and scheduled it for revision' : ''}`;
         const undoData = made.attached ? { topicId: made.topicId, attached: { ...made.attached } } : { topicId: made.topicId };
         editId = await recordAgentEdit(actor, { kind: 'doc_create', summary, docId: made.id, entityId: made.id, undoData });
     });
-    // DOC_PAGES_PLAN §6.2: the doc it went inside, so the answer can name it.
+    // DOC_PAGES_PLAN §6.2: the doc it went inside (or the folder it went in), so the answer can name it.
+    if (folder) return { ...doc, editId, folder };
     return { ...doc, editId, ...(input.parentId ? { parent: { id: input.parentId, title: parentTitle } } : {}) };
 }
 
@@ -357,14 +410,27 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
     const finalTitle = title ?? current;
     // DOC_PAGES_PLAN §3.4: the move first (its checks refuse most often), taken back if what follows fails.
     let moved: MoveResult | null = null;
+    let folder: { id: string; name: string } | null = null;
     if (input.parentId !== undefined || input.after !== undefined) {
         const row = await prisma.doc.findUniqueOrThrow({ where: { id: docId }, select: { parentId: true } });
-        const parentId = input.parentId !== undefined ? input.parentId : row.parentId;
+        // DOC_FOLDERS_PLAN §4.3 (F9): a parentId that is no doc they can open may be a folder of theirs (the doc goes in
+        // it, at the top level); "top" (null) takes it out of the doc it is in and out of its folder.
+        folder = input.parentId ? await folderInsteadOfDoc(userId, input.parentId, accessibleDocWhere(userId), 'The doc or folder to move it into was not found') : null;
+        const parentId = folder ? null : input.parentId !== undefined ? input.parentId : row.parentId;
         if (input.parentId === undefined && !parentId) throw new ErrorResponse(400, '`after` orders the pages inside a doc, and this one is at the top level: give parentId too');
-        moved = await moveDoc(userId, docId, { parentId, ...(input.after !== undefined ? { after: input.after } : {}) });
+        moved = await moveDoc(userId, docId, { parentId, ...(folder ? { folderId: folder.id } : {}), ...(input.after !== undefined ? { after: input.after } : {}) });
         undo.parent = { from: moved.before, to: { parentId: moved.after.parentId, folderId: moved.after.folderId } };
         const into = quoted(moved.parentTitle?.trim() || 'Untitled');
-        parts.push(!moved.after.parentId ? 'moved it to the top level' : moved.before.parentId === moved.after.parentId ? `moved it to a new place among the pages of ${into}` : `moved it inside ${into}`);
+        const left = moved.before.folderId && !moved.after.folderId ? await prisma.docFolder.findUnique({ where: { id: moved.before.folderId }, select: { name: true } }) : null;
+        parts.push(
+            (folder
+                ? `moved it into folder ${quoted(folder.name, 60)}`
+                : !moved.after.parentId
+                  ? 'moved it to the top level'
+                  : moved.before.parentId === moved.after.parentId
+                    ? `moved it to a new place among the pages of ${into}`
+                    : `moved it inside ${into}`) + (left ? `, out of folder ${quoted(left.name, 60)}` : '')
+        );
     }
     try {
         if (input.topicId && !existing) {
@@ -400,7 +466,7 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
         subject: after,
         topicId: topic?.id ?? null,
         changes: parts,
-        ...(moved ? { parent: moved.after.parentId ? { id: moved.after.parentId, title: moved.parentTitle } : null } : {}),
+        ...(moved ? { parent: moved.after.parentId ? { id: moved.after.parentId, title: moved.parentTitle } : null, folder } : {}),
     };
     if (parts.length === 0) return { ...result, editId: null };
     const editId = await recordAgentEdit(actor, {
@@ -500,6 +566,8 @@ export interface AgentTreeNode {
     /** Filed under a subject (a lesson with its own reviews). */
     lesson: boolean;
     markdown?: string;
+    /** DOC_FOLDERS_PLAN §4.3: without a docId, the folder of theirs a top-level doc is in (null: none). */
+    folder?: { id: string; name: string } | null;
 }
 
 /** Sizes and update times of these docs (one query; a doc whose search words are not written yet is measured now). */
@@ -519,7 +587,9 @@ async function sizesOf(ids: readonly string[]): Promise<Map<string, { chars: num
  * GET /api/agent/docs/tree ?docId= &depth= &content=1 → { root, nodes, left }. With docId: that doc (depth 0) and the
  * pages inside it this user reaches, depth-first, at most `depth` levels down; `content` adds each one's Markdown in
  * tree order until TREE_CONTENT_MAX characters are used (the rest named in `left`). Without docId: their top-level docs
- * (and docs whose parent they can't open), most recently updated first, no content.
+ * (and docs whose parent they can't open), most recently updated first, no content; DOC_FOLDERS_PLAN §4.3: each with
+ * its `folder`, and beside them `folders` (every folder of theirs, A to Z, empty ones too, with its live docs counted).
+ * The answer only grows: `nodes` stays every top-level doc, so an older MCP prints the flat list it always did.
  */
 export async function docTreeForAgent(userId: string, input: { docId?: string | undefined; depth?: number | undefined; content?: boolean | undefined }) {
     if (!input.docId) {
@@ -528,12 +598,19 @@ export async function docTreeForAgent(userId: string, input: { docId?: string | 
                 trashedAt: null,
                 AND: [accessibleDocWhere(userId), { OR: [{ parentId: null }, { parentId: { not: null }, parent: { isNot: accessibleDocWhere(userId) } }] }],
             },
-            select: { id: true, title: true, _count: { select: { pages: { where: { trashedAt: null } } } } },
+            select: { id: true, title: true, userId: true, parentId: true, folderId: true, _count: { select: { pages: { where: { trashedAt: null } } } } },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
             take: TREE_TOP_MAX,
         });
-        const sizes = await sizesOf(tops.map((t) => t.id));
-        const lessons = new Set((await prisma.topic.findMany({ where: { userId, docId: { in: tops.map((t) => t.id) } }, select: { docId: true } })).map((t) => t.docId));
+        const [sizes, topics, folders] = await Promise.all([
+            sizesOf(tops.map((t) => t.id)),
+            prisma.topic.findMany({ where: { userId, docId: { in: tops.map((t) => t.id) } }, select: { docId: true } }),
+            listFolders(userId),
+        ]);
+        const lessons = new Set(topics.map((t) => t.docId));
+        const names = new Map(folders.map((f) => [f._id, f.name]));
+        // F4: a doc shared with them never shows its owner's folder.
+        const folderOf = (t: (typeof tops)[number]) => (t.userId === userId && !t.parentId && t.folderId && names.has(t.folderId) ? { id: t.folderId, name: names.get(t.folderId)! } : null);
         const nodes: AgentTreeNode[] = tops.map((t) => ({
             id: t.id,
             parentId: null,
@@ -543,8 +620,14 @@ export async function docTreeForAgent(userId: string, input: { docId?: string | 
             chars: sizes.get(t.id)?.chars ?? 0,
             updatedAt: sizes.get(t.id)?.updatedAt ?? new Date(0),
             lesson: lessons.has(t.id),
+            folder: folderOf(t),
         }));
-        return { root: null, nodes, left: [] as Array<{ id: string; title: string; chars: number }> };
+        return {
+            root: null,
+            nodes,
+            left: [] as Array<{ id: string; title: string; chars: number }>,
+            folders: folders.map((f) => ({ id: f._id, name: f.name, docs: f.docs })),
+        };
     }
     const doc = await findAccessibleDoc(input.docId, userId);
     if (!doc) throw new ErrorResponse(404, 'Doc not found');

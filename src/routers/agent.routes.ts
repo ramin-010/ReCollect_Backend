@@ -14,11 +14,14 @@ import { handler, ok, param } from '../controllers/learning/common';
 import {
     appendToDoc,
     createDoc,
+    createDocFolder,
+    deleteDocFolder,
     listEdits,
     markdownToBlocksHandler,
     markSeen,
     previewCanvas,
     readDoc,
+    renameDocFolder,
     replaceSection,
     restoreDoc,
     searchDocs,
@@ -50,6 +53,11 @@ router.post('/docs/:id/append', requireScope('docs:write'), idempotency, appendT
 router.post('/docs/:id/replace-section', requireScope('docs:write'), idempotency, replaceSection);
 router.post('/docs/:id/trash', requireScope('docs:write'), idempotency, trashDoc);
 router.post('/docs/:id/restore', requireScope('docs:write'), idempotency, restoreDoc);
+// DOC_FOLDERS_PLAN §4.3: folders of docs, each write logged with an Undo (create_doc and move_doc take a folder's id
+// as parentId).
+router.post('/doc-folders', requireScope('docs:write'), idempotency, createDocFolder);
+router.patch('/doc-folders/:id', requireScope('docs:write'), idempotency, renameDocFolder);
+router.post('/doc-folders/:id/delete', requireScope('docs:write'), idempotency, deleteDocFolder);
 // A canvas board by id: change it in place (keeps what the user arranged), or see it as a PNG.
 router.post('/docs/:id/canvas/:canvasId', requireScope('docs:write'), idempotency, updateCanvas);
 router.get('/docs/:id/preview', requireScope('read'), previewCanvas);
