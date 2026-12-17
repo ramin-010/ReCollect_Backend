@@ -174,6 +174,8 @@ describe('Ask AI inside a doc', () => {
         const first = requests[0]! as { tools: Array<{ name: string }>; system: Array<{ text: string }> };
         const names = first.tools.map((t) => t.name);
         expect(names.filter((n) => DOC_WRITE_TOOLS.has(n))).toEqual([]);
+        // Nor a runner that could reach one by name (Ask Kaaga's list never has them).
+        expect(names.filter((n) => ['find_tools', 'use_read_tool', 'use_tool'].includes(n))).toEqual([]);
         expect(names).toEqual(expect.arrayContaining(['read_doc', 'get_outline', 'search_docs', 'add_note', 'add_task']));
         expect(first.system[1]!.text).toContain('They are reading it (Read)');
         expect(first.system[1]!.text).not.toContain('Change the doc with the block tools');
