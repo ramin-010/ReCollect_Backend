@@ -1,16 +1,22 @@
 // A topic's Recall results for agents and the manager (MANAGER_AND_DOCS_PLAN §3.3 get_recall): the
 // finished question sets (newest first) with each answer's grade, the questions he got wrong or
 // half right with the grader's words, and the topic's open weak spots. So a chat can quiz him on
-// exactly what he misses. Never the answer keys.
+// exactly what he misses. Never the answer keys. QUIZ_TESTS_PLAN §5.3 (stage 2): also the quiz settings the topic's
+// quizzes follow (its subject's six values, effective) and that subject, so a chat asks as many and as hard as set.
 //
 //   GET /api/topics/:id/recall   read   (a topic id, or ?by=doc with the doc's id)
 import { prisma } from '../../db/prisma';
 import { notFound } from '../learning/http';
+import { settingsFor } from './material';
+import type { QuizSettings } from './quizSettings';
 
 const SETS_MAX = 5;
 
 export interface RecallResultsJson {
     topic: { _id: string; title: string; docId: string | null };
+    /** The subject whose settings these are (null: none, so the defaults). */
+    subject: { _id: string; name: string } | null;
+    settings: QuizSettings;
     sets: Array<{
         finishedAt: string;
         cycle: number;
@@ -29,10 +35,11 @@ interface Question {
 export async function recallResults(userId: string, id: string, by: 'topic' | 'doc' = 'topic'): Promise<RecallResultsJson> {
     const topic = await prisma.topic.findFirst({
         where: by === 'doc' ? { userId, docId: id } : { userId, id },
-        select: { id: true, title: true, docId: true, doc: { select: { title: true } } },
+        select: { id: true, title: true, docId: true, subjectId: true, doc: { select: { title: true } } },
     });
     if (!topic) throw notFound();
-    const [sets, spots] = await Promise.all([
+    const [quiz, sets, spots] = await Promise.all([
+        settingsFor(userId, { subjectId: topic.subjectId }),
         prisma.recallSet.findMany({
             where: { userId, finishedAt: { not: null }, revision: { topicId: topic.id } },
             orderBy: { finishedAt: 'desc' },
@@ -43,6 +50,8 @@ export async function recallResults(userId: string, id: string, by: 'topic' | 'd
     ]);
     return {
         topic: { _id: topic.id, title: topic.doc?.title || topic.title, docId: topic.docId },
+        subject: quiz.subjectId && quiz.subject !== null ? { _id: quiz.subjectId, name: quiz.subject } : null,
+        settings: quiz.settings,
         sets: sets.map((s) => {
             const questions = (Array.isArray(s.questions) ? s.questions : []) as unknown as Question[];
             const prompt = new Map(questions.map((q) => [q.id, q.prompt]));

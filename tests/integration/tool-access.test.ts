@@ -119,6 +119,25 @@ describe('subjects for chats (TOOL_ACCESS_PLAN §4.7)', () => {
         expect(await prisma.subject.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ name: 'DSA', quizSettings: { passMark: 80, count: 12 } });
     });
 
+    // QUIZ_TESTS_PLAN stage 2: an edit keeps only what it changed (of the quiz settings, only the values it changed), so
+    // its Undo never puts back a name, a description or a quiz value changed in the app since.
+    it('an Undo puts back only what that edit changed', async () => {
+        const user = await createLearner();
+        const s = await createSubjectRow(user.id, 'DSA');
+        const agent = asAgent((await createTestToken(user)).token, 'Claude');
+        const row = () => prisma.subject.findUniqueOrThrow({ where: { id: s.id } });
+
+        const quiz = await agent.patch('/api/agent/subjects/DSA', { quiz: { count: 10 } });
+        await api(user).patch(`/api/subjects/${s.id}`, { name: 'Algorithms', description: 'Interview prep', quizSettings: { passMark: 80 } });
+        expect((await undo(user, quiz.body.data.editId)).status).toBe(200);
+        expect(await row()).toMatchObject({ name: 'Algorithms', description: 'Interview prep', quizSettings: { passMark: 80 } });
+
+        const described = await agent.patch(`/api/agent/subjects/${s.id}`, { description: 'Graphs first' });
+        await api(user).patch(`/api/subjects/${s.id}`, { name: 'Algo' });
+        expect((await undo(user, described.body.data.editId)).status).toBe(200);
+        expect(await row()).toMatchObject({ name: 'Algo', description: 'Interview prep', quizSettings: { passMark: 80 } });
+    });
+
     it('an empty one is deleted at once and Undo brings it back; one with topics only asks (a card for their tap)', async () => {
         const user = await createLearner();
         const empty = await createSubjectRow(user.id, 'Scratch');

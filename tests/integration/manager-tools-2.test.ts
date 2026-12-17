@@ -99,6 +99,10 @@ describe('Recall results and sharing (reads)', () => {
         });
         expect(JSON.stringify(res.body)).not.toContain('secret');
         expect((await agent.get(`/api/topics/${doc.id}/recall?by=doc`)).body.data.topic._id).toBe(topic.id);
+        // QUIZ_TESTS_PLAN stage 2: the subject's quiz settings, all six values (only the changed ones are stored).
+        expect(res.body.data).toMatchObject({ subject: { _id: subject.id, name: subject.name }, settings: { count: 5, examCount: 15, difficulty: 'auto', focus: 'mixed', answers: 'typed', passMark: 70 } });
+        await prisma.subject.update({ where: { id: subject.id }, data: { quizSettings: { count: 8, difficulty: 'hard' } } });
+        expect((await agent.get(`/api/topics/${doc.id}/recall?by=doc`)).body.data.settings).toEqual({ count: 8, examCount: 15, difficulty: 'hard', focus: 'mixed', answers: 'typed', passMark: 70 });
         expect((await api(other).get(`/api/topics/${topic.id}/recall`)).status).toBe(404);
     });
 
