@@ -80,7 +80,7 @@ export async function loadWeekActivity(userId: string, weekStart: DayString, tz:
             select: { kind: true, minutes: true, subjectId: true, projectId: true, area: true, key: true, spans: true, startedAt: true, endedAt: true },
         }),
         prisma.topic.findMany({
-            where: { userId, status: 'done', doneAt: { gte: startOfDay(weekStart, tz), lt: startOfDay(addDays(weekEnd, 1), tz) } },
+            where: { userId, isArchived: false, status: 'done', doneAt: { gte: startOfDay(weekStart, tz), lt: startOfDay(addDays(weekEnd, 1), tz) } },
             select: { subjectId: true },
         }),
         progressLens(userId),

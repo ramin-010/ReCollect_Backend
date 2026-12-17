@@ -33,6 +33,8 @@ async function setup() {
             const r = (await me.get('/api/today')).body.data.revisions as { dueToday: Array<{ _id: string }>; overdue: Array<{ _id: string }> };
             return [...r.dueToday, ...r.overdue].map((x) => x._id).sort();
         },
+        /** Today's count of topics (Home's stats). */
+        counted: async () => (await me.get('/api/today')).body.data.stats.totalTopics as number,
         calendar: async () => JSON.stringify((await me.get('/api/revisions/calendar?days=30')).body.data),
         rows: async () => ({
             topics: await prisma.topic.findMany({ where: { userId: user.id }, orderBy: { id: 'asc' } }),
@@ -52,6 +54,7 @@ describe('a lesson in the trash', () => {
         const allDue = [...(await dueOf(lesson.topic.id)), ...(await dueOf(page.topic.id)), ...(await dueOf(other.topic.id))].sort();
         expect((await read.path()).topics.map((t) => t.title)).toEqual(['Caching', 'Eviction', 'Queues']);
         expect(await read.due()).toEqual(allDue);
+        expect(await read.counted()).toBe(3);
 
         const trashed = await me.post(`/api/docs/${lesson.doc.id}/trash`);
         expect(trashed.status).toBe(200);
@@ -62,6 +65,7 @@ describe('a lesson in the trash', () => {
         expect(await read.statuses()).toEqual([other.topic.id]);
         expect(await read.topics()).toEqual([other.topic.id]);
         expect(await read.due()).toEqual(await dueOf(other.topic.id));
+        expect(await read.counted()).toBe(1);
         const calendar = await read.calendar();
         for (const r of [...(await revs(lesson.topic.id)), ...(await revs(page.topic.id))]) expect(calendar).not.toContain(r.id);
         for (const r of (await revs(other.topic.id)).filter((x) => x.scheduledFor > d(todayIn(IST)) && x.scheduledFor < d(addDays(todayIn(IST), 30)))) expect(calendar).toContain(r.id);
@@ -79,6 +83,7 @@ describe('a lesson in the trash', () => {
         expect((await read.path()).topics.map((t) => t.title)).toEqual(['Caching', 'Eviction', 'Queues']);
         expect(await read.statuses()).toEqual([lesson.topic.id, page.topic.id, other.topic.id].sort());
         expect(await read.due()).toEqual(allDue);
+        expect(await read.counted()).toBe(3);
     });
 
     it('a topic archived before stays archived; a page trashed and restored alone takes only its own topic', async () => {

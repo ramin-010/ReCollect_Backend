@@ -105,9 +105,10 @@ export async function getToday(userId: string, now: Date = new Date()) {
             include: revisionItemInclude,
             orderBy: [{ scheduledFor: 'asc' }, { cycleNumber: 'asc' }],
         }),
-        // Topic progress: every topic with its chain's (cycle, status).
+        // Topic progress: every topic on a path with its chain's (cycle, status) (an archived one, its doc in the trash
+        // among them, is not counted).
         prisma.topic.findMany({
-            where: { userId },
+            where: { userId, isArchived: false },
             select: { id: true, revisions: { select: { cycleNumber: true, status: true, cycles: true } } },
         }),
         // Routine only: slots from 30 days back through today (triage, adherence, today's schedule).
