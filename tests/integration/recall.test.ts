@@ -4,6 +4,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import Anthropic from '@anthropic-ai/sdk';
+import { Prisma } from '@prisma/client';
+import { QUIZ_DEFAULTS } from '../../src/services/recall/quizSettings';
 import app from '../../src/app';
 import { prisma } from '../../src/db/prisma';
 import { addDays, today as todayIn } from '../../src/services/learning';
@@ -210,6 +212,101 @@ describe('POST /api/recall/start', () => {
         expect(busy.status).toBe(502);
         expect(busy.body.code).toBe('AI_BUSY');
         expect(await usageRows(user.id)).toHaveLength(0);
+    });
+});
+
+// QUIZ_TESTS_PLAN stage 1: the subject's quiz settings shape the review quiz (§4.3) and are set through PATCH (§5.1).
+describe("the subject's quiz settings", () => {
+    const taskOf = (call: (typeof fake.calls)[number]) => (call.messages[0]!.content as Array<{ text: string }>)[1]!.text;
+    const setSettings = (user: { id: string }, subjectId: string, quizSettings: unknown) => api(user).patch(`/api/subjects/${subjectId}`, { quizSettings });
+
+    it('a count of 8, hard and applied: the request says so, 8 questions are kept, and the set keeps the settings', async () => {
+        const { user, rev, topic } = await dueTopic();
+        expect((await setSettings(user, topic.subjectId, { count: 8, difficulty: 'hard', focus: 'applied' })).status).toBe(200);
+        fake.push(fakeMessage(sampleQuestions(10)));
+        const res = await start(user, rev.id);
+        expect(res.status).toBe(200);
+        expect(res.body.data.questions).toHaveLength(8);
+        const task = taskOf(fake.calls[0]!);
+        expect(task.split('\n').slice(-3)).toEqual(['Difficulty: hard.', expect.stringMatching(/^Kind of question: applied\. Mostly apply/), 'Write exactly 8 questions.']);
+        expect(task).toContain('This is review 1 of 4');
+        const stored = await prisma.recallSet.findUniqueOrThrow({ where: { id: res.body.data.id } });
+        expect(stored.settings).toEqual({ ...QUIZ_DEFAULTS, count: 8, difficulty: 'hard', focus: 'applied' });
+        expect(stored.kind).toBe('review');
+    });
+
+    it('a ready set written with other settings is written again while nobody has answered it; one started is kept', async () => {
+        const { user, rev, topic } = await dueTopic();
+        const first = (await start(user, rev.id)).body.data;
+        expect(first.questions).toHaveLength(4);
+        expect(taskOf(fake.calls[0]!).endsWith('Write the questions.')).toBe(true);
+        expect((await prisma.recallSet.findUniqueOrThrow({ where: { id: first.id } })).settings).toEqual(QUIZ_DEFAULTS);
+
+        // Another count: the same row gets fresh questions.
+        await setSettings(user, topic.subjectId, { count: 6 });
+        fake.push(fakeMessage(sampleQuestions(6)));
+        const second = (await start(user, rev.id)).body.data;
+        expect(second.id).toBe(first.id);
+        expect(second.questions).toHaveLength(6);
+        expect(fake.calls).toHaveLength(2);
+        expect(taskOf(fake.calls[1]!).endsWith('Write exactly 6 questions.')).toBe(true);
+        expect(await prisma.recallSet.count({ where: { revisionId: rev.id } })).toBe(1);
+
+        // The pass mark and the exam count don't shape a review's questions: nothing is written.
+        await setSettings(user, topic.subjectId, { passMark: 90, examCount: 20 });
+        expect((await start(user, rev.id)).body.data.questions).toHaveLength(6);
+        expect(fake.calls).toHaveLength(2);
+
+        // When the rewrite can't run (the month's cap), the set opens as it is.
+        await setSettings(user, topic.subjectId, { count: 7 });
+        await api(user).patch('/api/ai/settings', { capUsd: 0 });
+        const capped = await start(user, rev.id);
+        expect(capped.status).toBe(200);
+        expect(capped.body.data.questions).toHaveLength(6);
+        expect(fake.calls).toHaveLength(2);
+        await api(user).patch('/api/ai/settings', { capUsd: 50 });
+
+        // Started: kept as it is, whatever the settings say now.
+        await api(user).post(`/api/recall/sets/${first.id}/answer`, { questionId: 'q1', selfMark: 'knew' });
+        await setSettings(user, topic.subjectId, { count: 3, difficulty: 'easy' });
+        const kept = (await start(user, rev.id)).body.data;
+        expect(kept.questions).toHaveLength(6);
+        expect(kept.attempts).toHaveLength(1);
+        expect(fake.calls).toHaveLength(2);
+    });
+
+    it('PATCH takes a patch (ranges checked, defaults dropped), null resets; the subject JSON has the effective values', async () => {
+        const user = await createLearner(IST);
+        const subject = await createSubjectRow(user.id);
+        const storedOf = async () => (await prisma.subject.findUniqueOrThrow({ where: { id: subject.id } })).quizSettings;
+
+        const set = await setSettings(user, subject.id, { count: 8, passMark: 80 });
+        expect(set.status).toBe(200);
+        expect(set.body.data).toMatchObject({ quizSettings: { ...QUIZ_DEFAULTS, count: 8, passMark: 80 }, quizDefault: false });
+        expect(await storedOf()).toEqual({ count: 8, passMark: 80 });
+
+        // Merged into what is stored; a value at its default is dropped.
+        await setSettings(user, subject.id, { count: 5, focus: 'concepts' });
+        expect(await storedOf()).toEqual({ passMark: 80, focus: 'concepts' });
+        // A name-only patch leaves them alone.
+        expect((await api(user).patch(`/api/subjects/${subject.id}`, { name: 'Algorithms' })).body.data.quizSettings).toMatchObject({ passMark: 80, focus: 'concepts' });
+
+        for (const bad of [{ count: 2 }, { count: 16 }, { count: 8.5 }, { examCount: 4 }, { examCount: 31 }, { passMark: 49 }, { passMark: 101 }, { difficulty: 'brutal' }, { answers: 'spoken' }, { colour: 'red' }, 'hard']) {
+            const res = await setSettings(user, subject.id, bad);
+            expect(res.status, JSON.stringify(bad)).toBe(400);
+        }
+        expect(await storedOf()).toEqual({ passMark: 80, focus: 'concepts' });
+
+        const listed = (await api(user).get('/api/subjects')).body.data.find((s: { _id: string }) => s._id === subject.id);
+        expect(listed).toMatchObject({ quizSettings: { ...QUIZ_DEFAULTS, passMark: 80, focus: 'concepts' }, quizDefault: false });
+
+        const reset = await setSettings(user, subject.id, null);
+        expect(reset.body.data).toMatchObject({ quizSettings: QUIZ_DEFAULTS, quizDefault: true });
+        expect(await storedOf()).toBeNull();
+        expect(await prisma.subject.count({ where: { id: subject.id, quizSettings: { equals: Prisma.DbNull } } })).toBe(1);
+
+        const stranger = await createLearner(IST);
+        expect((await setSettings(stranger, subject.id, { count: 8 })).status).toBe(404);
     });
 });
 
@@ -537,6 +634,30 @@ describe('the nightly Message Batch', () => {
         expect(rewritten.body.data.id).toBe(failedSet.id);
         expect(fake.calls).toHaveLength(1);
         expect(await byRevision(tomorrow.rev.id)).toMatchObject({ status: 'ready', batchId: null });
+    });
+
+    // QUIZ_TESTS_PLAN §4.3: both halves need the count (the result arrives hours after the plan).
+    it("follows the subject's quiz settings: the request says them, the pending row keeps them, and 8 of 10 questions are stored", async () => {
+        const a = await dueTopic({ seenToday: true, title: 'Eight questions' });
+        await api(a.user).patch(`/api/subjects/${a.topic.subjectId}`, { quizSettings: { count: 8, focus: 'concepts' } });
+        const submitted = await submitNightlyRecallBatch();
+        expect(submitted.requests).toBe(1);
+        const req = fake.batches.get(submitted.batchId!)!.requests[0]!;
+        const task = (req.params.messages[0]!.content as Array<{ text: string }>)[1]!.text;
+        expect(task.split('\n').slice(-2)).toEqual(['Kind of question: concepts. Mostly recall and explain.', 'Write exactly 8 questions.']);
+
+        const pending = await prisma.recallSet.findFirstOrThrow({ where: { revisionId: a.rev.id } });
+        expect(pending).toMatchObject({ status: 'pending', settings: { ...QUIZ_DEFAULTS, count: 8, focus: 'concepts' } });
+
+        fake.endBatch(submitted.batchId!, [succeededLine(a.rev.id, fakeMessage(sampleQuestions(10)))]);
+        expect(await pollRecallBatches()).toEqual({ open: 1, stored: 1 });
+        const ready = await prisma.recallSet.findUniqueOrThrow({ where: { id: pending.id } });
+        expect(ready.status).toBe('ready');
+        expect((ready.questions as unknown[]).length).toBe(8);
+
+        // The same settings at start: the set opens without a model call.
+        expect((await start(a.user, a.rev.id)).body.data.questions).toHaveLength(8);
+        expect(fake.calls).toHaveLength(0);
     });
 
     it('a review started before its batch ends is written on demand; the batch result is billed but not stored', async () => {

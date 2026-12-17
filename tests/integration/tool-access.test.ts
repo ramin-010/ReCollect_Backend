@@ -85,6 +85,40 @@ describe('subjects for chats (TOOL_ACCESS_PLAN §4.7)', () => {
         expect(await prisma.subject.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ name: 'DSA', description: null });
     });
 
+    // QUIZ_TESTS_PLAN §5.1: `quiz` sets the quiz settings as the app does; Undo puts the old ones back, and undoing a
+    // rename leaves settings changed since alone.
+    it('quiz settings set by a chat (a patch, ranges checked, null for the defaults), each with an Undo', async () => {
+        const user = await createLearner();
+        const s = await createSubjectRow(user.id, 'DSA');
+        await prisma.subject.update({ where: { id: s.id }, data: { quizSettings: { passMark: 80 } } });
+        const agent = asAgent((await createTestToken(user)).token, 'Claude');
+        const stored = async () => (await prisma.subject.findUniqueOrThrow({ where: { id: s.id } })).quizSettings;
+
+        const set = await agent.patch('/api/agent/subjects/DSA', { quiz: { count: 10, difficulty: 'hard' } });
+        expect(set.status).toBe(200);
+        expect(set.body.data).toMatchObject({ id: s.id, quiz: { count: 10, difficulty: 'hard', passMark: 80, examCount: 15 }, quizDefault: false });
+        expect(await stored()).toEqual({ count: 10, difficulty: 'hard', passMark: 80 });
+        expect((await prisma.agentEdit.findUniqueOrThrow({ where: { id: set.body.data.editId } })).summary).toBe('Subject "DSA": changed its quiz settings');
+        expect((await agent.patch('/api/agent/subjects/DSA', { quiz: { count: 40 } })).status).toBe(400);
+        // The same values again change nothing and log nothing.
+        expect((await agent.patch('/api/agent/subjects/DSA', { quiz: { count: 10 } })).body.data.editId).toBeNull();
+
+        expect((await undo(user, set.body.data.editId)).status).toBe(200);
+        expect(await stored()).toEqual({ passMark: 80 });
+
+        const reset = await agent.patch(`/api/agent/subjects/${s.id}`, { quiz: null });
+        expect(reset.body.data).toMatchObject({ quizDefault: true, quiz: { count: 5, passMark: 70 } });
+        expect(await stored()).toBeNull();
+        expect((await undo(user, reset.body.data.editId)).status).toBe(200);
+        expect(await stored()).toEqual({ passMark: 80 });
+
+        // A rename's Undo leaves the quiz settings as they are now.
+        const renamed = await agent.patch('/api/agent/subjects/DSA', { name: 'Algorithms' });
+        await api(user).patch(`/api/subjects/${s.id}`, { quizSettings: { count: 12 } });
+        expect((await undo(user, renamed.body.data.editId)).status).toBe(200);
+        expect(await prisma.subject.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ name: 'DSA', quizSettings: { passMark: 80, count: 12 } });
+    });
+
     it('an empty one is deleted at once and Undo brings it back; one with topics only asks (a card for their tap)', async () => {
         const user = await createLearner();
         const empty = await createSubjectRow(user.id, 'Scratch');

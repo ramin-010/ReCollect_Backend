@@ -86,9 +86,15 @@ const QUESTIONS = [
     },
 ];
 
-/** A valid question-writing output with `n` (1–5) questions. */
+/** A valid question-writing output with `n` questions: the five above, then numbered ones (a subject's count, QUIZ_TESTS_PLAN). */
 export function sampleQuestions(n = 4) {
-    return { questions: QUESTIONS.slice(0, n) };
+    const extra = Array.from({ length: Math.max(n - QUESTIONS.length, 0) }, (_, i) => ({
+        kind: 'explain',
+        prompt: `Extra question ${i + 1}: why does a monotonic stack keep its elements in decreasing order?`,
+        answerKey: 'So the top is always the nearest element that a new, larger one resolves.',
+        sourceQuote: 'A monotonic stack keeps its elements in decreasing order.',
+    }));
+    return { questions: [...QUESTIONS, ...extra].slice(0, n) };
 }
 
 export const gradeOutput = (grade: 'strong' | 'partial' | 'weak', feedback = '', quote = '') => ({ grade, feedback, quote });
