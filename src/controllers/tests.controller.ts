@@ -1,9 +1,10 @@
 // QUIZ_TESTS_PLAN §4.7 and §5.3 (stage 3): a test a chat ran (agents), and reading tests (the app and agents).
+// §4.5 and §5.2 (stage 4): the app's own test, started or resumed, and an unfinished one deleted (cookie only).
 // Thin: validate with zod, call services/recall/tests.service.ts and testResults.service.ts.
 import { z } from 'zod';
 import { requireUser } from '../middlwares/auth';
 import { agentActor } from '../services/agent/agentEditLog';
-import { TEST_ANSWER_MAX, TEST_FEEDBACK_MAX, TEST_PROMPT_MAX, TEST_QUESTIONS_MAX, recordAgentTest } from '../services/recall/tests.service';
+import { TEST_ANSWER_MAX, TEST_FEEDBACK_MAX, TEST_PROMPT_MAX, TEST_QUESTIONS_MAX, discardTest, recordAgentTest, startTest } from '../services/recall/tests.service';
 import { docTests, testSummary } from '../services/recall/testResults.service';
 import { handler, ok, parse, zId } from './learning/common';
 
@@ -26,6 +27,18 @@ const recordSchema = z
 /** POST /api/agent/tests { docId? | subject?, questions: [{ prompt, answer?, grade, feedback?, docId? }] } (201) */
 export const recordTest = handler(async (req, res) => {
     ok(res, await recordAgentTest(agentActor(req), parse(recordSchema, req.body)), 201);
+});
+
+/** POST /api/tests { docId, fresh? } → the test's set (Recall's set JSON, kind test): resumed, or written now. */
+export const startTestHandler = handler(async (req, res) => {
+    const body = parse(z.strictObject({ docId: zId, fresh: z.boolean().optional() }), req.body);
+    ok(res, await startTest(requireUser(req).id, body));
+});
+
+/** DELETE /api/tests/:id → { deleted: true } (an unfinished app test of his). */
+export const discardTestHandler = handler(async (req, res) => {
+    const { id } = parse(z.object({ id: zId }), req.params);
+    ok(res, await discardTest(requireUser(req).id, id));
 });
 
 /** GET /api/tests?docId= */

@@ -108,6 +108,19 @@ export function reviewQuestionOptions(s: QuizSettings): QuestionOptions {
 }
 
 /**
+ * §4.5, Q4: what a test's request says. Always the number and a difficulty (auto is medium for a test), the kind of
+ * question when it isn't mixed, and that it is a test (its own first line in place of the review number).
+ */
+export function testQuestionOptions(s: QuizSettings): QuestionOptions {
+    return {
+        sitting: 'test',
+        count: s.count,
+        difficulty: s.difficulty === 'auto' ? 'medium' : s.difficulty,
+        ...(s.focus !== 'mixed' ? { focus: s.focus } : {}),
+    };
+}
+
+/**
  * §4.3, a set written before the settings changed: whether two snapshots write the same review quiz. Only what shapes
  * its questions counts (the number, the difficulty, the kind); the exam's count and the pass mark don't, so changing
  * them never pays for a new set. Stage 5 (multiple choice) adds the answers.

@@ -2,23 +2,34 @@
 // graded each answer strong, partial or weak (a model's judgement); Kaaga works out the percent and the verdict
 // against the subject's pass mark of the time (code), stores a finished RecallSet that says an agent scored it, opens a
 // weak spot for each weak answer on its lesson, and logs the write (test_record), so Home's Undo takes it all back.
-// Stage 4 adds the app's own test to this file (startTest).
+//
+// QUIZ_TESTS_PLAN §4.5 (stage 4): the app's own test of a doc. Kaaga's AI writes the questions with the subject's
+// settings (auto difficulty is medium) and grades each typed answer against the doc, through Recall's answer route;
+// finishing works out the percent and the verdict against the pass mark kept from the start, and moves no review (Q9).
 //
 //   POST /api/agent/tests { docId? | subject?, questions[] }   learning:write, idempotent
+//   POST /api/tests { docId, fresh? }                          the app (cookie, Recall's AI gates): start or resume
+//   DELETE /api/tests/:id                                      the app (cookie): an unfinished app test
 //
 // Code guarantees: the percent, the verdict against the stored mark, that the row says an agent scored it, the Undo.
 // A model's judgement: the questions, each grade, and whether the agent followed the settings and asked without notes.
-import type { Prisma, RecallGrade } from '@prisma/client';
+import type { Prisma, RecallAttempt, RecallGrade, RecallSet } from '@prisma/client';
 import { prisma } from '../../db/prisma';
+import { serializeRecallSet, type RecallSetJson } from '../../db/serializers/recall';
 import { LearningHttpError, badRequest } from '../learning/http';
 import { findAccessibleDoc } from '../docs/docs.service';
 import { lessonOf } from '../docs/docTree.service';
-import { WEAK_SPOT_MAX_CHARS, weakSpotKey } from '../learningDb/sessions.service';
+import { WEAK_SPOT_MAX_CHARS, openWeakSpotsOf, weakSpotKey } from '../learningDb/sessions.service';
 import { plural, quoted, recordAgentEdit, type AgentActor } from '../agent/agentEditLog';
 import { subjectOf } from '../agent/agentSubjects.service';
-import { settingsFor } from './material';
-import { recallResult, scorePct, testVerdict, type LessonScore, type RecallCounts, type RecallOutcome } from './outcome';
-import type { QuizSettings } from './quizSettings';
+import { aiModel, callClaude, isAiConfigured } from '../claude/client';
+import { aiFailed, aiNotConfigured, aiNotFound, noContent } from '../claude/errors';
+import { assertUnderCap, recordAiUsage } from '../claude/usage.service';
+import { docMaterial, earlierQuestionsOfDoc, settingsFor } from './material';
+import { countGrades, parseStoredOutcome, recallResult, scorePct, testVerdict, type LessonScore, type RecallCounts, type RecallOutcome } from './outcome';
+import { ModelOutputError, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
+import { hasEnoughContent, questionsRequest, withRefusalFallbacks } from './prompts';
+import { effectiveSettings, testQuestionOptions, type QuizSettings } from './quizSettings';
 import { dueReviewOf } from './testResults.service';
 
 export const TEST_QUESTIONS_MAX = 40;
@@ -244,6 +255,140 @@ export async function recordAgentTest(actor: AgentActor, input: AgentTestInput, 
         ...(notLessons.size ? { notLessons: [...notLessons] } : {}),
         editId: saved.editId,
     };
+}
+
+// ─── The app's own test (stage 4) ───────────────────────────────────────
+
+const asJson = (value: unknown): Prisma.InputJsonValue => value as Prisma.InputJsonValue;
+
+/** The doc's unfinished app test (the same where as GET /api/tests' `live`). */
+const liveTestWhere = (userId: string, docId: string) => ({ userId, kind: 'test' as const, docId, finishedAt: null, source: 'app' as const });
+
+/** An unusable question output as the 502 the app answers with (as Recall's start does). */
+function questionsFailure(err: unknown): unknown {
+    if (!(err instanceof ModelOutputError)) return err;
+    console.error(`[tests] unusable questions: ${err.message}`);
+    if (err.reason === 'refused') return aiFailed('The AI declined to write the questions for these notes.', 'AI_REFUSED');
+    return aiFailed("The AI's questions could not be read. Try again.");
+}
+
+export interface StartTestInput {
+    docId: string;
+    /** Start over: a new test in place of the unfinished one. */
+    fresh?: boolean | undefined;
+}
+
+/**
+ * POST /api/tests { docId, fresh? }. The doc's unfinished app test as it stands (he resumes it); otherwise, or with
+ * fresh, a new one written now with the subject's settings (count; auto difficulty is medium). With fresh the old one
+ * goes only when the new one is stored, so a failed or capped "Start over" keeps the test in progress.
+ * Errors: 404 not a doc he can read (or it is in the trash), 422 NO_CONTENT (under 150 characters), 503
+ * AI_NOT_CONFIGURED, 402 AI_CAP_REACHED, 502 when the model call fails or can't be read.
+ */
+export async function startTest(userId: string, input: StartTestInput, now: Date = new Date()): Promise<RecallSetJson> {
+    const doc = await findAccessibleDoc(input.docId, userId);
+    if (!doc || doc.trashedAt) throw aiNotFound();
+    const title = doc.title.trim() || 'Untitled';
+    const [quiz, own, lesson] = await Promise.all([
+        settingsFor(userId, { docId: doc.id }),
+        prisma.topic.findFirst({ where: { userId, docId: doc.id }, select: { id: true } }),
+        lessonOf(doc.id, userId),
+    ]);
+    const subject = quiz.subjectId && quiz.subject !== null ? { _id: quiz.subjectId, name: quiz.subject } : null;
+    if (!input.fresh) {
+        const live = await prisma.recallSet.findFirst({ where: liveTestWhere(userId, doc.id), orderBy: { createdAt: 'desc' }, include: { attempts: true } });
+        if (live) return serializeRecallSet(live, title, subject);
+    }
+
+    const material = await docMaterial(userId, doc.id);
+    if (!hasEnoughContent(material)) throw noContent();
+    if (!isAiConfigured()) throw aiNotConfigured();
+    await assertUnderCap(userId, now);
+
+    const topicId = own?.id ?? null;
+    const settings = quiz.settings;
+    // Its earlier questions (no sitting repeats another) and the lesson's open weak spots (asked about first). A page
+    // inside a lesson takes the lesson's weak spots: that is where its weak answers go.
+    const [earlier, weakSpots] = await Promise.all([
+        earlierQuestionsOfDoc(userId, doc.id, topicId),
+        lesson ? openWeakSpotsOf(userId, [lesson.topicId]).then((m) => m.get(lesson.topicId) ?? []) : Promise.resolve([]),
+    ]);
+    const request = questionsRequest({ model: aiModel(), material, cycleNumber: 0, earlier, weakSpots, options: testQuestionOptions(settings) });
+    const message = await callClaude(userId, withRefusalFallbacks(request), 'test questions');
+    await recordAiUsage(userId, 'recall_questions', message);
+    let questions: RecallQuestion[];
+    try {
+        questions = parseQuestionsOutput(responseText(message), settings.count);
+    } catch (err) {
+        throw questionsFailure(err);
+    }
+
+    // One live app test per doc: the check and the write hold the doc's row (the model call ran outside it).
+    const setId = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Doc" WHERE "id" = ${doc.id} FOR UPDATE`;
+        const live = await tx.recallSet.findMany({ where: liveTestWhere(userId, doc.id), select: { id: true }, orderBy: { createdAt: 'desc' } });
+        // A concurrent start stored its test first: that one is his (this call's usage is recorded).
+        if (!input.fresh && live[0]) return live[0].id;
+        if (live.length) await tx.recallSet.deleteMany({ where: { id: { in: live.map((s) => s.id) } } });
+        const created = await tx.recallSet.create({
+            data: {
+                userId,
+                kind: 'test',
+                docId: doc.id,
+                topicId,
+                subjectId: subject?._id ?? null,
+                cycleNumber: 0,
+                questions: asJson(questions),
+                status: 'ready',
+                model: message.model.slice(0, 100),
+                settings: asJson(settings),
+                passMark: settings.passMark,
+                source: 'app',
+                createdAt: now,
+            },
+            select: { id: true },
+        });
+        return created.id;
+    });
+    const set = await prisma.recallSet.findUniqueOrThrow({ where: { id: setId }, include: { attempts: true } });
+    return serializeRecallSet(set, title, subject);
+}
+
+/** DELETE /api/tests/:id: an unfinished test of his that the app started (never a finished one, nor an agent's). */
+export async function discardTest(userId: string, setId: string): Promise<{ deleted: true }> {
+    const { count } = await prisma.recallSet.deleteMany({ where: { id: setId, userId, kind: { not: 'review' }, source: 'app', finishedAt: null } });
+    if (count === 0) throw aiNotFound('There is no unfinished test with this id.');
+    return { deleted: true };
+}
+
+/**
+ * The finish of an app test (finishRecall's branch for kind test). Unanswered questions count as weak; the percent
+ * and the verdict use the pass mark kept from the start (Q7); nothing moves (Q9): `review` names the doc's own review
+ * due today or earlier, which a passed test offers to mark done. Idempotent: the first outcome stays.
+ */
+export async function finishTest(userId: string, set: RecallSet, now: Date = new Date()): Promise<RecallOutcome> {
+    const passMark = set.passMark ?? effectiveSettings(set.settings).passMark;
+    const review = await dueReviewOf(userId, set.topicId, now);
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "RecallSet" WHERE "id" = ${set.id} FOR UPDATE`;
+        const current = await tx.recallSet.findUnique({ where: { id: set.id }, select: { outcome: true, attempts: { select: { questionId: true, grade: true } } } });
+        if (!current) throw aiNotFound();
+        const first = parseStoredOutcome(current.outcome);
+        if (first) return first;
+        const counts = countGrades(
+            parseStoredQuestions(set.questions).map((q) => q.id),
+            current.attempts as Array<Pick<RecallAttempt, 'questionId' | 'grade'>>
+        );
+        const verdict = testVerdict(counts, passMark);
+        const result = recallResult(counts);
+        const outcome: RecallOutcome = { result, effect: { kind: 'none', nextDay: null }, counts, scorePct: verdict.scorePct, passMark, passed: verdict.passed, review };
+        await tx.recallSet.update({
+            where: { id: set.id },
+            data: { finishedAt: now, result, outcome: asJson(outcome), scorePct: verdict.scorePct, passMark, passed: verdict.passed },
+            select: { id: true },
+        });
+        return outcome;
+    });
 }
 
 /**

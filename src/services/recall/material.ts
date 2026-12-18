@@ -58,20 +58,7 @@ export function withPages(body: string, pages: ReadonlyArray<{ title: string; ma
 export async function materialOf(userId: string, rev: RecallRevision): Promise<RecallMaterial | null> {
     if (rev.topic) {
         if (!rev.topic.docId) return null;
-        const doc = await findAccessibleDoc(rev.topic.docId, userId);
-        if (!doc) return null;
-        const { json, title } = currentContent(doc);
-        // DOC_PAGES_PLAN §8.2, REVISION_SCHEDULE_PLAN R2: the pages inside are revised with it (their text follows the
-        // lesson's), except a page with coming reviews of its own and the pages inside that one.
-        const pages = await coveredPages(doc.id, userId);
-        const parts: Array<{ title: string; markdown: string }> = [];
-        for (const p of pages) {
-            const row = await prisma.doc.findUnique({ where: { id: p.id }, select: { id: true, title: true, yjsState: true } });
-            if (!row) continue;
-            const page = currentContent(row);
-            parts.push({ title: page.title, markdown: docJsonToMarkdown(page.json) });
-        }
-        return { kind: 'doc', title, body: withPages(docJsonToMarkdown(json), parts), url: null, docId: doc.id };
+        return docMaterial(userId, rev.topic.docId);
     }
     if (rev.capture) {
         const c = rev.capture;
@@ -79,6 +66,52 @@ export async function materialOf(userId: string, rev: RecallRevision): Promise<R
         return { kind: 'capture', title: c.title?.trim() ?? '', body: c.content ?? '', url: c.url?.trim() || null, docId: null };
     }
     return null;
+}
+
+/**
+ * A doc's text as a review of it reads it (QUIZ_TESTS_PLAN §4.5: a test asks about the same), or null when the user can
+ * no longer see it: the doc as Markdown (live if an editor has it open), then the pages it covers.
+ */
+export async function docMaterial(userId: string, docId: string): Promise<RecallMaterial | null> {
+    const doc = await findAccessibleDoc(docId, userId);
+    if (!doc) return null;
+    const { json, title } = currentContent(doc);
+    // DOC_PAGES_PLAN §8.2, REVISION_SCHEDULE_PLAN R2: the pages inside are revised with it (their text follows the
+    // lesson's), except a page with coming reviews of its own and the pages inside that one.
+    const pages = await coveredPages(doc.id, userId);
+    const parts: Array<{ title: string; markdown: string }> = [];
+    for (const p of pages) {
+        const row = await prisma.doc.findUnique({ where: { id: p.id }, select: { id: true, title: true, yjsState: true } });
+        if (!row) continue;
+        const page = currentContent(row);
+        parts.push({ title: page.title, markdown: docJsonToMarkdown(page.json) });
+    }
+    return { kind: 'doc', title, body: withPages(docJsonToMarkdown(json), parts), url: null, docId: doc.id };
+}
+
+/**
+ * QUIZ_TESTS_PLAN §4.5: a test's earlier questions, so it repeats no sitting before it: this user's sets of the doc
+ * itself, and when the doc is a lesson every set of that lesson too (its reviews, and tests by topicId). Never the
+ * revision-only query of earlierQuestions, which for a doc with no topic would match every topic's reviews.
+ */
+export async function earlierQuestionsOfDoc(userId: string, docId: string, topicId: string | null, excludeSetId?: string): Promise<EarlierQuestion[]> {
+    const sets = await prisma.recallSet.findMany({
+        where: {
+            userId,
+            status: 'ready',
+            OR: [{ docId }, ...(topicId ? [{ topicId }, { revision: { topicId } }] : [])],
+            ...(excludeSetId ? { id: { not: excludeSetId } } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 3,
+        select: { questions: true, attempts: { select: { questionId: true, grade: true } } },
+    });
+    const out: EarlierQuestion[] = [];
+    for (const set of sets) {
+        const grades = new Map<string, RecallGrade>(set.attempts.map((a) => [a.questionId, a.grade]));
+        for (const q of parseStoredQuestions(set.questions)) out.push({ kind: q.kind, prompt: q.prompt, grade: grades.get(q.id) ?? null });
+    }
+    return out;
 }
 
 /**

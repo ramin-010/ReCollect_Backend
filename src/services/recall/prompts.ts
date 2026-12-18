@@ -148,6 +148,8 @@ export interface QuestionOptions {
     difficulty?: 'easy' | 'medium' | 'hard';
     /** Most questions of this kind (mixed: no line). */
     focus?: 'concepts' | 'applied';
+    /** QUIZ_TESTS_PLAN §4.5: a test he chose to take, not a scheduled review: its own first line, no review number. */
+    sitting?: 'test';
 }
 
 const FOCUS_LINES: Record<NonNullable<QuestionOptions['focus']>, string> = {
@@ -170,19 +172,22 @@ export function questionsTask(
 ): string {
     const n = Math.max(Math.trunc(cycleNumber) || 1, 1);
     const review = cycles === null ? n : Math.min(n, Math.max(cycles, 1));
+    const test = options.sitting === 'test';
     const lines = [
-        cycles === null
-            ? `This is review ${review} of these notes; they come back on a repeating schedule.`
-            : `This is review ${review} of ${Math.max(cycles, 1)} of these notes.`,
+        test
+            ? 'This is a test of these notes, not a scheduled review: the learner chose to take it to show they know them.'
+            : cycles === null
+              ? `This is review ${review} of these notes; they come back on a repeating schedule.`
+              : `This is review ${review} of ${Math.max(cycles, 1)} of these notes.`,
     ];
     // A named difficulty replaces the review-number rule, so it never says "deepest" beside "easy".
-    if (review >= 4 && !options.difficulty) lines.push('Ask at the deepest level.');
+    if (!test && review >= 4 && !options.difficulty) lines.push('Ask at the deepest level.');
     const listed = earlier.slice(0, MAX_EARLIER);
     if (listed.length > 0) {
-        lines.push('', 'Questions from earlier reviews, newest first, with how the learner did:');
+        lines.push('', test ? 'Questions from earlier reviews and tests of these notes, newest first, with how the learner did:' : 'Questions from earlier reviews, newest first, with how the learner did:');
         for (const q of listed) lines.push(`- [${q.grade ?? 'not answered'}] (${q.kind}) ${q.prompt.replace(/\s+/g, ' ').trim()}`);
     } else {
-        lines.push('There are no earlier reviews of these notes.');
+        lines.push(test ? 'There are no earlier reviews or tests of these notes.' : 'There are no earlier reviews of these notes.');
     }
     const spots = weakSpots.slice(0, MAX_WEAK_SPOTS);
     if (spots.length > 0) {

@@ -21,13 +21,21 @@ export interface RecallSetJson {
     questions: Array<{ id: string; kind: RecallKind; prompt: string }>;
     attempts: RecallAttemptJson[];
     finishedAt: Date | null;
+    /** QUIZ_TESTS_PLAN §4.3: a review, a test or an exam (the wire format only grows: an old app reads a review). */
+    kind: 'review' | 'test' | 'exam';
+    /** When an answer's grade shows: after each (a review, a test) or at the end (an exam, Q6). */
+    feedback: 'each' | 'end';
+    /** A test's or an exam's pass mark, kept from its start; null for a review. */
+    passMark: number | null;
+    /** The subject whose quiz settings a test or an exam follows (null: none, or a review). */
+    subject: { _id: string; name: string } | null;
 }
 
 export function serializeRecallAttempt(a: Pick<RecallAttempt, 'questionId' | 'grade' | 'feedback' | 'quote' | 'selfMark'>): RecallAttemptJson {
     return { questionId: a.questionId, grade: a.grade, feedback: a.feedback, quote: a.quote || null, selfMarked: a.selfMark !== null };
 }
 
-export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] }, docTitle: string): RecallSetJson {
+export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] }, docTitle: string, subject: { _id: string; name: string } | null = null): RecallSetJson {
     const questions = parseStoredQuestions(set.questions);
     const order = new Map(questions.map((q, i) => [q.id, i]));
     const attempts = set.attempts
@@ -44,5 +52,9 @@ export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] 
         questions: questions.map(({ id, kind, prompt }) => ({ id, kind, prompt })),
         attempts,
         finishedAt: set.finishedAt,
+        kind: set.kind,
+        feedback: set.kind === 'exam' ? 'end' : 'each',
+        passMark: set.kind === 'review' ? null : set.passMark,
+        subject,
     };
 }

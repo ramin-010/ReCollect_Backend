@@ -31,7 +31,7 @@ import learningRoutes from './routers/learning.routes';
 import agentRoutes from './routers/agent.routes';
 import apiTokenRoutes from './routers/apiToken.routes';
 import canvasRoutes from './routers/canvas.routes';
-import recallRoutes, { aiRouter } from './routers/recall.routes';
+import recallRoutes, { aiRouter, testsRouter } from './routers/recall.routes';
 import aiAccessRoutes, { aiKeyRouter } from './routers/aiAccess.routes';
 import assistantRoutes from './routers/assistant.routes';
 import alwaysOnRoutes from './routers/alwaysOn.routes';
@@ -149,6 +149,9 @@ export function createApp(): Application {
     // AI (HOME_DOCS_AGENT_PLAN §4, the Claude API): Recall mode and the spend meter. Cookie only;
     // 503 AI_NOT_CONFIGURED without CLAUDE_API_KEY.
     app.use('/api/recall', recallRoutes);
+    // QUIZ_TESTS_PLAN §5.2: start or resume a test, delete an unfinished one (the gates are per route: reading tests is
+    // GET /api/tests on the learning router above, for tokens too).
+    app.use('/api/tests', testsRouter);
     app.use('/api/ai/access', aiAccessRoutes); // before /api/ai: it answers whatever the AI's state (stage 2)
     app.use('/api/ai/key', aiKeyRouter); // stage 10: their own Claude key, also with no AI set up on the server
     app.use('/api/ai', aiRouter);

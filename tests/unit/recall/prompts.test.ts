@@ -18,7 +18,7 @@ import {
     type RecallMaterial,
 } from '../../../src/services/recall/prompts';
 import { GRADE_SCHEMA, QUESTIONS_SCHEMA, type RecallQuestion } from '../../../src/services/recall/output';
-import { QUIZ_DEFAULTS, effectiveSettings, reviewQuestionOptions } from '../../../src/services/recall/quizSettings';
+import { QUIZ_DEFAULTS, effectiveSettings, reviewQuestionOptions, testQuestionOptions } from '../../../src/services/recall/quizSettings';
 
 const notes = 'A monotonic stack keeps its elements in decreasing order. '.repeat(5);
 const doc: RecallMaterial = { kind: 'doc', title: 'Monotonic stack', body: `## Idea\n\n${notes}`, url: null, docId: 'doc1' };
@@ -218,6 +218,24 @@ describe('the quiz settings in the question request', () => {
     it('a named difficulty replaces the review-number rule (no "deepest level" at review 4)', () => {
         expect(questionsTask(4, [], [], 4, { difficulty: 'easy' })).not.toContain('Ask at the deepest level.');
         expect(questionsTask(4, [], [], 4, { count: 8 })).toContain('Ask at the deepest level.');
+    });
+
+    it('a test (stage 4): its own first line, no review number, always the count and a difficulty (auto is medium)', () => {
+        const options = testQuestionOptions(QUIZ_DEFAULTS);
+        expect(options).toEqual({ sitting: 'test', count: 5, difficulty: 'medium' });
+        expect(testQuestionOptions({ ...QUIZ_DEFAULTS, count: 9, difficulty: 'hard', focus: 'concepts', passMark: 90 })).toEqual({ sitting: 'test', count: 9, difficulty: 'hard', focus: 'concepts' });
+        const text = lines(questionsTask(0, [], [], 4, options));
+        expect(text).toEqual([
+            'This is a test of these notes, not a scheduled review: the learner chose to take it to show they know them.',
+            'There are no earlier reviews or tests of these notes.',
+            '',
+            'No weak spots are listed: every weakSpotId is an empty string.',
+            '',
+            'Difficulty: medium.',
+            'Write exactly 5 questions.',
+        ]);
+        expect(questionsTask(4, earlier, spots, 4, options)).toContain('Questions from earlier reviews and tests of these notes, newest first, with how the learner did:');
+        expect(questionsTask(4, earlier, spots, 4, options)).not.toContain('Ask at the deepest level.');
     });
 
     it('a review quiz asks only for what differs from the defaults', () => {

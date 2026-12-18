@@ -22,7 +22,9 @@ import { completeRevisionForUser, rescheduleRevisionForUser } from '../learningD
 import { aiModel, callClaude, isAiConfigured } from '../claude/client';
 import { aiBadRequest, aiConflict, aiFailed, aiNotConfigured, aiNotFound, noContent } from '../claude/errors';
 import { assertUnderCap, recordAiUsage } from '../claude/usage.service';
-import { earlierQuestions, findRecallRevision, itemTitle, materialOf, settingsForRevision, type RecallRevision } from './material';
+import { docMaterial, earlierQuestions, findRecallRevision, itemTitle, materialOf, settingsForRevision, type RecallRevision } from './material';
+import { lessonOf } from '../docs/docTree.service';
+import { finishTest } from './tests.service';
 import { MAX_QUESTIONS, ModelOutputError, parseGradeOutput, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
 import { AGAIN_IN_DAYS, countGrades, intendedEffect, parseStoredOutcome, recallResult, type RecallEffect, type RecallOutcome } from './outcome';
 import { gradeRequest, hasEnoughContent, questionsRequest, withRefusalFallbacks, type RecallMaterial } from './prompts';
@@ -175,23 +177,35 @@ interface AttemptData {
     quote: string | null;
 }
 
-async function materialForSet(userId: string, set: Pick<RecallSet, 'revisionId'>): Promise<RecallMaterial | null> {
+/** The text a set's answers are graded against: a test's doc (QUIZ_TESTS_PLAN §4.5), else the review's item. */
+async function materialForSet(userId: string, set: Pick<RecallSet, 'revisionId' | 'kind' | 'docId'>): Promise<RecallMaterial | null> {
+    if (set.kind === 'test') return set.docId ? docMaterial(userId, set.docId) : null;
     const rev = set.revisionId ? await findRecallRevision(userId, set.revisionId) : null;
     return rev ? materialOf(userId, rev) : null;
+}
+
+/** Where an answer's weak spot opens or clears: a review's topic; a test's lesson (the doc's, or the lesson above a page). */
+async function weakSpotTopicOf(userId: string, set: Pick<RecallSet, 'revisionId' | 'kind' | 'docId'>): Promise<string | null> {
+    if (set.kind === 'test') return set.docId ? ((await lessonOf(set.docId, userId))?.topicId ?? null) : null;
+    const rev = set.revisionId ? await prisma.revision.findUnique({ where: { id: set.revisionId }, select: { topicId: true } }) : null;
+    return rev?.topicId ?? null;
 }
 
 /**
  * POST /api/recall/sets/:id/answer. A self-mark grades without a model call (knew → strong,
  * didnt → weak; the quote is the question's source passage). A typed answer is graded by Claude.
  * Re-answering a question replaces its attempt. 409 once the set is finished.
+ * QUIZ_TESTS_PLAN Q5: a test or an exam takes no "Knew it" (400 NO_SELF_MARK); "Didn't know" is weak.
  */
 export async function answerRecall(userId: string, setId: string, input: RecallAnswerInput, now: Date = new Date()): Promise<RecallAttemptJson> {
     const set = await prisma.recallSet.findFirst({ where: { id: setId, userId } });
     if (!set) throw aiNotFound();
-    if (set.finishedAt) throw aiConflict('This review is finished.', 'FINISHED');
-    if (set.status !== 'ready') throw aiConflict('This review has no questions yet.', 'NOT_READY');
+    const sitting = set.kind;
+    if (input.selfMark === 'knew' && set.kind !== 'review') throw aiBadRequest(`${sitting === 'exam' ? 'An' : 'A'} ${sitting} takes an answer or "Didn't know": a self-mark is not a ${sitting}.`, 'NO_SELF_MARK');
+    if (set.finishedAt) throw aiConflict(`This ${sitting} is finished.`, 'FINISHED');
+    if (set.status !== 'ready') throw aiConflict(`This ${sitting} has no questions yet.`, 'NOT_READY');
     const question = parseStoredQuestions(set.questions).find((q) => q.id === input.questionId);
-    if (!question) throw aiBadRequest('There is no such question in this review.', 'UNKNOWN_QUESTION');
+    if (!question) throw aiBadRequest(`There is no such question in this ${sitting}.`, 'UNKNOWN_QUESTION');
 
     let attempt: AttemptData;
     if (input.selfMark) {
@@ -220,7 +234,7 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     await prisma.$transaction(async (tx) => {
         const rows = await tx.$queryRaw<Array<{ finishedAt: Date | null }>>`SELECT "finishedAt" FROM "RecallSet" WHERE "id" = ${setId} FOR UPDATE`;
         if (!rows[0]) throw aiNotFound();
-        if (rows[0].finishedAt) throw aiConflict('This review is finished.', 'FINISHED');
+        if (rows[0].finishedAt) throw aiConflict(`This ${sitting} is finished.`, 'FINISHED');
         await tx.recallAttempt.upsert({
             where: { setId_questionId: { setId, questionId: question.id } },
             create: { setId, questionId: question.id, ...attempt },
@@ -230,8 +244,7 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     });
     // Weak spots both ways (SYNC_SPINE_SPEC 1.2): never fails the answer.
     try {
-        const rev = set.revisionId ? await prisma.revision.findUnique({ where: { id: set.revisionId }, select: { topicId: true } }) : null;
-        await weakSpotsAfterAnswer(userId, rev?.topicId ?? null, question, attempt.grade, now);
+        await weakSpotsAfterAnswer(userId, await weakSpotTopicOf(userId, set), question, attempt.grade, now);
     } catch (err) {
         console.error('[recall] weak spots after an answer:', err);
     }
@@ -288,7 +301,9 @@ export async function finishRecall(userId: string, setId: string, now: Date = ne
     const stored = parseStoredOutcome(set.outcome);
     if (stored) return stored;
     if (set.status !== 'ready') throw aiConflict('This review has no questions yet.', 'NOT_READY');
-    // QUIZ_TESTS_PLAN: only a review moves a revision (a test's or an exam's finish comes with stage 4).
+    // QUIZ_TESTS_PLAN §4.5: a test works out its percent and verdict and moves nothing. Only a review moves a revision
+    // (an app exam's finish comes with stage 6).
+    if (set.kind === 'test') return finishTest(userId, set, now);
     if (!set.revisionId) throw aiConflict('This sitting is not a review.', 'NOT_A_REVIEW');
 
     const counts = countGrades(

@@ -13,6 +13,7 @@ import { LIVE_REVIEWS, loadLearningContext, toDbDay } from '../learningDb/common
 import { settingsFor } from './material';
 import { countGrades, parseStoredOutcome, type RecallCounts } from './outcome';
 import { parseStoredQuestions } from './output';
+import { MIN_CONTENT_CHARS } from './prompts';
 import type { QuizSettings } from './quizSettings';
 import { latestTestsByDoc, NEWEST_FIRST, type LatestTest } from './latestTests';
 
@@ -69,6 +70,9 @@ export function testJson(row: TestRow): TestJson {
     const questions = parseStoredQuestions(row.questions);
     const prompt = new Map(questions.map((q) => [q.id, q.prompt]));
     const counts = parseStoredOutcome(row.outcome)?.counts ?? countGrades(questions.map((q) => q.id), row.attempts);
+    // Stage 4: an app test's question left unanswered counts as weak (countGrades), so it is missed too.
+    const answered = new Set(row.attempts.map((a) => a.questionId));
+    const unanswered = questions.filter((q) => !answered.has(q.id)).map((q) => ({ questionId: q.id, grade: 'weak' as const, feedback: 'Not answered.' }));
     return {
         id: row.id,
         kind: row.kind === 'exam' ? 'exam' : 'test',
@@ -80,7 +84,7 @@ export function testJson(row: TestRow): TestJson {
         questions: questions.length,
         source: row.source,
         agentName: row.source === 'agent' ? row.agentName : null,
-        missed: row.attempts
+        missed: [...row.attempts, ...unanswered]
             .filter((a): a is typeof a & { grade: 'partial' | 'weak' } => a.grade !== 'strong')
             .sort((a, b) => order(a.questionId) - order(b.questionId))
             .map((a) => ({ question: prompt.get(a.questionId) ?? '(question not kept)', grade: a.grade, feedback: a.feedback })),
@@ -122,17 +126,36 @@ export interface DocTestsJson {
     /** An unfinished test of this doc in the app (stage 4 resumes it), or null. */
     live: string | null;
     review: { revisionId: string } | null;
+    /** Stage 4 (§7.3): the app offers "Take a test": his own doc, not in the trash, with enough text. */
+    canTest: boolean;
+}
+
+/**
+ * Whether a doc has enough to test (§7.3's rule; the start's 422 NO_CONTENT has the last word), read without opening
+ * its Yjs state: its search words (Doc.searchText) at MIN_CONTENT_CHARS or more, or not written yet, or pages inside
+ * it (a lesson's pages are tested with it).
+ */
+async function enoughToTest(docId: string): Promise<boolean> {
+    const rows = await prisma.$queryRaw<Array<{ n: number | null; pages: boolean }>>`
+        SELECT char_length(d."searchText") AS "n",
+               EXISTS (SELECT 1 FROM "Doc" p WHERE p."parentId" = d."id" AND p."trashedAt" IS NULL) AS "pages"
+        FROM "Doc" d WHERE d."id" = ${docId}`;
+    const row = rows[0];
+    if (!row) return false;
+    return row.n === null || Number(row.n) >= MIN_CONTENT_CHARS || row.pages === true;
 }
 
 /** GET /api/tests?docId= */
 export async function docTests(userId: string, docId: string, now: Date = new Date()): Promise<DocTestsJson> {
     const doc = await findAccessibleDoc(docId, userId);
     if (!doc) throw notFound();
-    const [quiz, tests, live, topic] = await Promise.all([
+    const own = doc.userId === userId && !doc.trashedAt;
+    const [quiz, tests, live, topic, enough] = await Promise.all([
         settingsFor(userId, { docId }),
         testsOfDoc(userId, docId, DOC_TESTS_MAX),
         prisma.recallSet.findFirst({ where: { userId, kind: 'test', docId, finishedAt: null, source: 'app' }, orderBy: { createdAt: 'desc' }, select: { id: true } }),
         prisma.topic.findFirst({ where: { userId, docId }, select: { id: true } }),
+        own ? enoughToTest(docId) : Promise.resolve(false),
     ]);
     return {
         doc: { _id: doc.id, title: doc.title },
@@ -141,6 +164,7 @@ export async function docTests(userId: string, docId: string, now: Date = new Da
         tests,
         live: live?.id ?? null,
         review: await dueReviewOf(userId, topic?.id ?? null, now),
+        canTest: own && enough,
     };
 }
 
