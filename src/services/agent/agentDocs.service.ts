@@ -461,6 +461,8 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
         }
     } catch (err) {
         if (moved) await placeAt(docId, moved.before).catch(() => {});
+        // A topic taken off its path before the rename failed comes back (no edit row would hold its Undo).
+        if (undo.offPath) await putDocTopicBack(userId, docId, undo.offPath as Record<string, unknown>).catch(() => {});
         throw err;
     }
 

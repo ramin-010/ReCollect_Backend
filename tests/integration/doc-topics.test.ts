@@ -207,6 +207,22 @@ describe('update_doc', () => {
         expect(await titles()).toEqual(['Arrays', 'Graphs']);
     });
 
+    it('subjectId null on a doc shared with them: an editor takes their own topic off their path, and Undo puts it back', async () => {
+        const owner = await createTestUser();
+        const editor = await createTestUser();
+        const dsa = await createSubjectRow(editor.id, 'DSA');
+        const doc = await prisma.doc.create({ data: { userId: owner.id, title: 'Shared heaps' } });
+        await prisma.docCollaborator.create({ data: { docId: doc.id, userId: editor.id, role: 'editor' } });
+        const agent = await agentFor(editor);
+        expect((await agent.patch(`/api/agent/docs/${doc.id}`, { subjectId: dsa.id })).body.data.changes).toEqual(['filed it under DSA']);
+        const topicBefore = await prisma.topic.findUniqueOrThrow({ where: { userId_docId: { userId: editor.id, docId: doc.id } } });
+        const off = await agent.patch(`/api/agent/docs/${doc.id}`, { subjectId: null });
+        expect(off.body.data.changes).toEqual(['took it off the DSA path']);
+        expect(await prisma.topic.count({ where: { id: topicBefore.id } })).toBe(0);
+        expect((await api(editor).post(`/api/agent/edits/${off.body.data.editId}/undo`)).status).toBe(200);
+        expect(await prisma.topic.findUniqueOrThrow({ where: { id: topicBefore.id } })).toEqual(topicBefore);
+    });
+
     it("Undo of a rename keeps the user's own later rename", async () => {
         const user = await createTestUser();
         const agent = await agentFor(user);

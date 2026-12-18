@@ -10,6 +10,7 @@
 //   PATCH /api/agent/sessions/:id { minutes?, day?, title?, kind? }   sessions:write  session_update
 //   POST  /api/agent/sessions/:id/delete              sessions:write  session_delete (Undo: back with its id)
 import { removeTopicKeepingNotes } from '../learningDb/items.service';
+import { accessibleDocWhere } from '../docs/docPermissions';
 import type { Prisma, SessionKind } from '@prisma/client';
 import { prisma } from '../../db/prisma';
 import { LearningHttpError } from '../learning/http';
@@ -212,7 +213,8 @@ export async function putDocTopicBack(userId: string, docId: string, data: Json)
     const row = revive((data['row'] ?? {}) as Json, TOPIC_DATES, ['legacyCanvas', 'schedule']);
     const id = typeof row['id'] === 'string' ? row['id'] : null;
     if (!id || (await prisma.topic.findUnique({ where: { id }, select: { id: true } }))) return; // back already
-    const doc = await prisma.doc.findFirst({ where: { id: docId, userId }, select: { trashedAt: true } });
+    // Their own doc or one shared with them (an editor files a shared doc under a subject of theirs too).
+    const doc = await prisma.doc.findFirst({ where: { id: docId, ...accessibleDocWhere(userId) }, select: { trashedAt: true } });
     if (!doc) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is gone");
     if (doc.trashedAt) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is in the trash (restore it first)");
     if (await prisma.topic.findUnique({ where: { userId_docId: { userId, docId } }, select: { id: true } })) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is on a path again");
