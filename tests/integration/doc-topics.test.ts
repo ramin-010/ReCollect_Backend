@@ -161,6 +161,52 @@ describe('update_doc', () => {
         expect(await topicRow(caching!._id)).toMatchObject({ docId: null, status: 'planned', title: 'Caching' });
     });
 
+    it('subjectId null takes it off its path (12-18, bug 14): at once when its topic holds nothing to lose, Undo puts the topic and its coming reviews back exactly; else it only asks', async () => {
+        const user = await createTestUser();
+        const dsa = await createSubjectRow(user.id, 'DSA');
+        const agent = await agentFor(user);
+        const [, trees] = await plan(user, dsa.id, ['Arrays', 'Trees', 'Graphs']);
+        const made = (await agent.post('/api/agent/docs', { title: 'Heaps', markdown: 'A heap keeps its smallest on top.', topicId: trees!._id, revise: true })).body.data;
+        await prisma.topic.update({ where: { id: trees!._id }, data: { nextStep: 'Do the k-smallest problem', tags: ['priority queue'] } });
+        const topicBefore = await prisma.topic.findUniqueOrThrow({ where: { id: trees!._id } });
+        const reviewsBefore = await prisma.revision.findMany({ where: { topicId: trees!._id }, orderBy: { cycleNumber: 'asc' } });
+        expect(reviewsBefore.map((r) => r.status)).toEqual(['pending', 'pending', 'pending', 'pending']);
+        const titles = async () => (await api(user).get(`/api/subjects/${dsa.id}/path`)).body.data.topics.map((t: { title: string }) => t.title);
+
+        // Not with topicId; a doc on no path has nothing to change.
+        expect((await agent.patch(`/api/agent/docs/${made.id}`, { subjectId: null, topicId: trees!._id })).status).toBe(400);
+        const loose = (await agent.post('/api/agent/docs', { title: 'Scratch', markdown: 'x' })).body.data;
+        expect((await agent.patch(`/api/agent/docs/${loose.id}`, { subjectId: null })).body.data).toMatchObject({ changes: [], editId: null, subject: null });
+
+        const off = await agent.patch(`/api/agent/docs/${made.id}`, { subjectId: null });
+        expect(off.status).toBe(200);
+        expect(off.body.data).toMatchObject({ subject: null, topicId: null, changes: ['took it off the DSA path (its 4 coming reviews with it)'], editId: expect.any(String) });
+        expect(off.body.data.asked).toBeUndefined();
+        expect(await prisma.topic.count({ where: { id: trees!._id } })).toBe(0);
+        expect(await prisma.revision.count({ where: { topicId: trees!._id } })).toBe(0);
+        expect(await prisma.doc.findUniqueOrThrow({ where: { id: made.id } })).toMatchObject({ isArchived: false, trashedAt: null });
+        expect(await titles()).toEqual(['Arrays', 'Graphs']);
+        expect((await lastEdit(user.id)).summary).toBe('Changed "Heaps": took it off the DSA path (its 4 coming reviews with it)');
+
+        // Undo: the same topic (id, place, status, next step, tags, doc) and the same reviews (ids, days).
+        expect((await api(user).post(`/api/agent/edits/${off.body.data.editId}/undo`)).status).toBe(200);
+        expect(await prisma.topic.findUniqueOrThrow({ where: { id: trees!._id } })).toEqual(topicBefore);
+        expect(await prisma.revision.findMany({ where: { topicId: trees!._id }, orderBy: { cycleNumber: 'asc' } })).toEqual(reviewsBefore);
+        expect(await titles()).toEqual(['Arrays', 'Heaps', 'Graphs']);
+        expect((await agent.get(`/api/agent/docs/${made.id}`)).body.data).toMatchObject({ subject: { id: dsa.id, name: 'DSA' }, topicId: trees!._id });
+
+        // A review done: a delete would lose it, so it only asks (the delete_topic card); nothing changes until their tap.
+        await prisma.revision.update({ where: { id: reviewsBefore[0]!.id }, data: { status: 'done', completedAt: new Date() } });
+        const asked = await agent.patch(`/api/agent/docs/${made.id}`, { subjectId: null });
+        expect(asked.status).toBe(200);
+        expect(asked.body.data).toMatchObject({ changes: [], editId: null, subject: { name: 'DSA' }, asked: { suggestionId: expect.any(String), text: 'Take "Heaps" off its path (a lesson doc, 4 reviews): its 4 reviews go for good; the doc stays' } });
+        expect(await prisma.topic.count({ where: { id: trees!._id } })).toBe(1);
+        expect((await api(user).post(`/api/suggestions/${asked.body.data.asked.suggestionId}/accept`, {})).status).toBe(200);
+        expect(await prisma.topic.count({ where: { id: trees!._id } })).toBe(0);
+        expect(await prisma.doc.findUniqueOrThrow({ where: { id: made.id } })).toMatchObject({ isArchived: false, trashedAt: null });
+        expect(await titles()).toEqual(['Arrays', 'Graphs']);
+    });
+
     it("Undo of a rename keeps the user's own later rename", async () => {
         const user = await createTestUser();
         const agent = await agentFor(user);

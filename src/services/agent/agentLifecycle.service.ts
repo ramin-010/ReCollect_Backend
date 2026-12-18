@@ -179,6 +179,54 @@ export async function runTopicRemoval(userId: string, id: string): Promise<strin
     return `Took "${t.doc?.title || t.title}" off its path`;
 }
 
+const REVISION_DATES = ['scheduledFor', 'completedAt', 'createdAt'] as const;
+
+/**
+ * update_doc { subjectId: null } (12-18, bug 14: "there is no way to take a doc off its subject"): a doc's topic off its
+ * path. When it holds nothing a delete would lose (no done reviews, notes, sessions, weak spots, tests or week targets),
+ * it goes at once with its coming reviews, and `undo` (the doc_update edit's) puts both back with their ids. Anything
+ * else only asks: the delete_topic card, their tap. The doc always stays.
+ */
+export async function takeDocTopicOffPath(
+    actor: AgentActor,
+    topicId: string
+): Promise<{ removed: true; reviews: number; undo: Json } | { removed: false; asked: { suggestionId: string; text: string } }> {
+    const t = await prisma.topic.findFirst({
+        where: { id: topicId, userId: actor.userId },
+        include: { revisions: true, _count: { select: { captures: true, sessions: true, weakSpots: true, weekTargets: true } } },
+    });
+    if (!t) throw gone('topic', 'get_path shows a subject’s topics with ids.');
+    const { revisions, _count: c, ...row } = t;
+    // Tests and Recall sets hang on the topic (SET NULL) or on a review (they go with it): either is history.
+    const sets = await prisma.recallSet.count({ where: { OR: [{ topicId }, { revisionId: { in: revisions.map((r) => r.id) } }] } });
+    if (revisions.some((r) => r.status !== 'pending') || c.captures || c.sessions || c.weakSpots || c.weekTargets || sets) {
+        const card = await requestAction(actor.userId, actor.agentName, { action: 'delete_topic', input: { topicId } });
+        return { removed: false, asked: { suggestionId: card.id, text: card.text } };
+    }
+    await prisma.topic.deleteMany({ where: { id: topicId, userId: actor.userId } }); // its coming reviews go with it (cascade)
+    return { removed: true, reviews: revisions.length, undo: { row: snapshot(row), revisions: revisions.map((r) => snapshot(r)) } };
+}
+
+/** Undo of takeDocTopicOffPath: the topic back on its path with its id, place, status and doc, its coming reviews with theirs. */
+export async function putDocTopicBack(userId: string, docId: string, data: Json): Promise<void> {
+    const row = revive((data['row'] ?? {}) as Json, TOPIC_DATES, ['legacyCanvas', 'schedule']);
+    const id = typeof row['id'] === 'string' ? row['id'] : null;
+    if (!id || (await prisma.topic.findUnique({ where: { id }, select: { id: true } }))) return; // back already
+    const doc = await prisma.doc.findFirst({ where: { id: docId, userId }, select: { trashedAt: true } });
+    if (!doc) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is gone");
+    if (doc.trashedAt) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is in the trash (restore it first)");
+    if (await prisma.topic.findUnique({ where: { userId_docId: { userId, docId } }, select: { id: true } })) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: the doc is on a path again");
+    const subject = typeof row['subjectId'] === 'string' ? await prisma.subject.findFirst({ where: { id: row['subjectId'], userId }, select: { id: true } }) : null;
+    if (!subject) throw new LearningHttpError(409, 'CANNOT_UNDO', "Can't undo: its subject is gone");
+    const revisions = (Array.isArray(data['revisions']) ? data['revisions'] : []) as Json[];
+    await prisma.$transaction(async (tx) => {
+        await tx.topic.create({ data: { ...(row as Prisma.TopicUncheckedCreateInput), id, userId, docId } });
+        if (revisions.length) {
+            await tx.revision.createMany({ data: revisions.map((r) => ({ ...(revive(r, REVISION_DATES, ['undo']) as Prisma.RevisionCreateManyInput), userId, topicId: id, captureId: null })) });
+        }
+    });
+}
+
 // ─── Reviews ──────────────────────────────────────────────────────────
 
 /** A doc off spaced revision: its coming reviews go (done ones stay as its history); Undo puts them back. */

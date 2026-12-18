@@ -36,6 +36,7 @@ import { docJsonToMarkdown, docJsonToYElements, docJsonToYjsState, markdownToBlo
 import { createTopic } from '../learningDb/items.service';
 import { attachDocToTopic, detachDocFromTopic, placeOnPath, type TopicBeforeAttach } from '../learningDb/path.service';
 import { plural, quoted, recordAgentEdit, type AgentActor } from './agentEditLog';
+import { putDocTopicBack, takeDocTopicOffPath } from './agentLifecycle.service';
 import { hasBlocks, readBlocks } from '../docs/blocks/serverEditor';
 import { blocksToOldJson, pageIdsIn, type OldJsonOptions } from '../docs/blocks/toOldJson';
 import { appendBlocksForAgent, appendNoteInBlocks, canvasIdsOf, docUsesBlocks, renameCanvases, replaceSectionInBlocks } from './agentBlocks.service';
@@ -343,8 +344,8 @@ export async function createDocForAgent(actor: AgentActor, input: CreateAgentDoc
 
 export interface UpdateAgentDocInput {
     title?: string | undefined;
-    /** File it under this subject (a topic made, or its topic moved there). */
-    subjectId?: string | undefined;
+    /** File it under this subject (a topic made, or its topic moved there); null: off its subject's path (bug 14). */
+    subjectId?: string | null | undefined;
     /** Make it the note of this planned topic (see attachDocToTopic). */
     topicId?: string | undefined;
     /** DOC_PAGES_PLAN §3.4: move it inside this doc (null: the top level). */
@@ -363,6 +364,8 @@ interface DocUpdateUndo {
     moved?: { topicId: string; subjectId: string; sortOrder: number | null };
     /** A planned topic the doc became the note of. */
     attached?: TopicBeforeAttach;
+    /** Its topic taken off the path with its coming reviews (bug 14): Undo puts them back with their ids (putDocTopicBack). */
+    offPath?: Prisma.InputJsonValue;
     /** A move (DOC_PAGES_PLAN §3.4): Undo puts it back while it is still where the move put it. Rows since
      *  DOC_FOLDERS_PLAN carry the folder on both sides (older rows have none). */
     parent?: { from: { parentId: string | null; position: number; folderId?: string | null }; to: { parentId: string | null; folderId?: string | null } };
@@ -377,6 +380,7 @@ async function setDocTitle(docId: string, actor: string, title: string): Promise
 /**
  * PATCH /api/agent/docs/:id {title?, subjectId?, topicId?}: rename a doc (live), file it under a
  * subject, or make it the note of a planned topic. Everything is checked before anything changes.
+ * subjectId null takes it off its path (takeDocTopicOffPath: at once, or `asked` when its topic holds anything).
  * Nothing to change answers editId null. 400 / 404 / 409 as attachDocToTopic and createTopic.
  */
 export async function updateDocForAgent(actor: AgentActor, docId: string, input: UpdateAgentDocInput) {
@@ -396,9 +400,12 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
     if (input.topicId && existing && existing.id !== input.topicId) {
         throw new ErrorResponse(409, `This doc is already topic ${existing.id} in "${existing.subject.name}" (a doc is on one path once)`);
     }
+    if (input.subjectId === null && input.topicId) throw new ErrorResponse(400, 'subjectId null takes it off its path and topicId puts it on one: send one of them');
 
     const undo: DocUpdateUndo = {};
     const parts: string[] = [];
+    /** Off its path asked for their tap instead (its topic holds something a delete would lose). */
+    let asked: { suggestionId: string; text: string } | null = null;
     const finalTitle = title ?? current;
     // DOC_PAGES_PLAN §3.4: the move first (its checks refuse most often), taken back if what follows fails.
     let moved: MoveResult | null = null;
@@ -439,6 +446,13 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
                 undo.moved = { topicId: existing.id, subjectId: existing.subjectId, sortOrder: existing.sortOrder };
                 parts.push(`moved it from ${existing.subject.name} to ${subject.name}`);
             }
+        } else if (input.subjectId === null && existing) {
+            // 12-18 (bug 14): off its subject's path at once when its topic holds nothing to lose; else their tap.
+            const off = await takeDocTopicOffPath(actor, existing.id);
+            if (off.removed) {
+                undo.offPath = off.undo as Prisma.InputJsonValue;
+                parts.push(`took it off the ${existing.subject.name} path${off.reviews ? ` (its ${plural(off.reviews, 'coming review')} with it)` : ''}`);
+            } else asked = off.asked;
         }
         if (title !== undefined && title !== current) {
             await setDocTitle(docId, actor.agentName, title);
@@ -459,6 +473,7 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
         topicId: topic?.id ?? null,
         changes: parts,
         ...(moved ? { parent: moved.after.parentId ? { id: moved.after.parentId, title: moved.parentTitle } : null, folder } : {}),
+        ...(asked ? { asked } : {}),
     };
     if (parts.length === 0) return { ...result, editId: null };
     const editId = await recordAgentEdit(actor, {
@@ -475,6 +490,8 @@ export async function updateDocForAgent(actor: AgentActor, docId: string, input:
 export async function undoDocUpdate(userId: string, edit: Pick<AgentEdit, 'docId' | 'undoData'>): Promise<void> {
     if (!edit.docId) return;
     const data = (edit.undoData ?? {}) as Record<string, unknown>;
+    const offPath = data['offPath'];
+    if (offPath && typeof offPath === 'object' && !Array.isArray(offPath)) await putDocTopicBack(userId, edit.docId, offPath as Record<string, unknown>);
     const attached = topicBeforeOf(data['attached']);
     if (attached) await detachDocFromTopic(userId, attached);
     if (typeof data['createdTopic'] === 'string') {

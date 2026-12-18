@@ -92,7 +92,8 @@ export const createDoc = handler(async (req, res) => {
 const updateDocSchema = z
     .object({
         title: z.string().trim().min(1, 'title cannot be empty').max(AGENT_TITLE_MAX).optional(),
-        subjectId: zId.optional(),
+        // 12-18 (bug 14): null takes it off its subject's path (its topic goes; the doc stays).
+        subjectId: zId.nullable().optional(),
         topicId: zId.optional(),
         // DOC_PAGES_PLAN §3.4: move it inside a doc (null: the top level, out of any folder), after one of its pages or at
         // the 'start'; DOC_FOLDERS_PLAN F9: a folder's id puts it in that folder, at the top level.
@@ -104,7 +105,7 @@ const updateDocSchema = z
         message: 'Send title, subjectId, topicId, parentId or after',
     });
 
-/** PATCH /api/agent/docs/:id {title?, subjectId?, topicId?} → { id, title, subject, topicId, changes, editId } (editId null: nothing changed) */
+/** PATCH /api/agent/docs/:id {title?, subjectId? (null: off its path), topicId?} → { id, title, subject, topicId, changes, editId, asked? } (editId null: nothing changed) */
 export const updateDoc = handler(async (req, res) => {
     const input = parse(updateDocSchema, req.body);
     ok(res, await updateDocForAgent(agentActor(req), param(req, 'id'), input));
