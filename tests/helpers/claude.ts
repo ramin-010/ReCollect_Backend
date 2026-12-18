@@ -97,7 +97,13 @@ export function sampleQuestions(n = 4) {
         answerKey: 'So the top is always the nearest element that a new, larger one resolves.',
         sourceQuote: 'A monotonic stack keeps its elements in decreasing order.',
     }));
-    return { questions: [...QUESTIONS, ...extra].slice(0, n).map((q) => ({ ...q, options: [] as string[], correct: -1 })) };
+    return { questions: [...QUESTIONS, ...extra].slice(0, n).map((q) => ({ ...q, options: [] as string[], correct: -1, lesson: '' })) };
+}
+
+/** QUIZ_TESTS_PLAN stage 6: an exam's output, each question naming its lesson (L1, L2, … in turn, or as given). */
+export function sampleExamQuestions(n: number, lessons: readonly string[], opts: { choice?: boolean } = {}) {
+    const base = opts.choice ? sampleChoiceQuestions(n) : sampleQuestions(n);
+    return { questions: base.questions.map((q, i) => ({ ...q, prompt: `${q.prompt} (exam ${i + 1})`, lesson: lessons[i % lessons.length]! })) };
 }
 
 /** The first option of each multiple-choice sample is the right one (the server shuffles them). */

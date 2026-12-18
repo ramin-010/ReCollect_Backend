@@ -7,9 +7,14 @@
 // settings (auto difficulty is medium) and grades each typed answer against the doc, through Recall's answer route;
 // finishing works out the percent and the verdict against the pass mark kept from the start, and moves no review (Q9).
 //
+// QUIZ_TESTS_PLAN §4.6 (stage 6): the app's own exam on a subject's lessons. One call writes the questions from all of
+// them (each question names its lesson); answers are held until the end (Q6), typed ones graded without the notes;
+// finishing adds each lesson's row and every answer.
+//
 //   POST /api/agent/tests { docId? | subject?, questions[] }   learning:write, idempotent
 //   POST /api/tests { docId, fresh? }                          the app (cookie, Recall's AI gates): start or resume
-//   DELETE /api/tests/:id                                      the app (cookie): an unfinished app test
+//   POST /api/tests { subjectId, topicIds?, fresh? }           the same for an exam
+//   DELETE /api/tests/:id                                      the app (cookie): an unfinished app test or exam
 //
 // Code guarantees: the percent, the verdict against the stored mark, that the row says an agent scored it, the Undo.
 // A model's judgement: the questions, each grade, and whether the agent followed the settings and asked without notes.
@@ -23,13 +28,26 @@ import { WEAK_SPOT_MAX_CHARS, openWeakSpotsOf, weakSpotKey } from '../learningDb
 import { plural, quoted, recordAgentEdit, type AgentActor } from '../agent/agentEditLog';
 import { subjectOf } from '../agent/agentSubjects.service';
 import { aiModel, callClaude, isAiConfigured } from '../claude/client';
-import { aiFailed, aiNotConfigured, aiNotFound, noContent } from '../claude/errors';
+import { AiHttpError, aiFailed, aiNotConfigured, aiNotFound, noContent } from '../claude/errors';
 import { assertUnderCap, recordAiUsage } from '../claude/usage.service';
 import { docMaterial, earlierQuestionsOfDoc, settingsFor } from './material';
-import { countGrades, parseStoredOutcome, recallResult, scorePct, testVerdict, type LessonScore, type RecallCounts, type RecallOutcome } from './outcome';
-import { ModelOutputError, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
-import { hasEnoughContent, questionsRequest, withRefusalFallbacks } from './prompts';
-import { effectiveSettings, testQuestionOptions, type QuizSettings } from './quizSettings';
+import { countGrades, parseStoredOutcome, recallResult, scorePct, testVerdict, type ExamAnswer, type LessonScore, type RecallCounts, type RecallOutcome } from './outcome';
+import { ModelOutputError, lessonLabel, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
+import {
+    EXAM_EARLIER_MAX,
+    EXAM_MATERIAL_MAX,
+    EXAM_WEAK_SPOTS_MAX,
+    examQuestionsRequest,
+    hasEnoughContent,
+    questionsRequest,
+    shareOut,
+    withRefusalFallbacks,
+    type EarlierQuestion,
+    type ExamWeakSpot,
+    type RecallMaterial,
+    type WeakSpotRef,
+} from './prompts';
+import { effectiveSettings, examQuestionOptions, testQuestionOptions, type QuizSettings } from './quizSettings';
 import { dueReviewOf } from './testResults.service';
 
 export const TEST_QUESTIONS_MAX = 40;
@@ -382,6 +400,229 @@ export async function finishTest(userId: string, set: RecallSet, now: Date = new
         const verdict = testVerdict(counts, passMark);
         const result = recallResult(counts);
         const outcome: RecallOutcome = { result, effect: { kind: 'none', nextDay: null }, counts, scorePct: verdict.scorePct, passMark, passed: verdict.passed, review };
+        await tx.recallSet.update({
+            where: { id: set.id },
+            data: { finishedAt: now, result, outcome: asJson(outcome), scorePct: verdict.scorePct, passMark, passed: verdict.passed },
+            select: { id: true },
+        });
+        return outcome;
+    });
+}
+
+// ─── The app's own exam (stage 6) ───────────────────────────────────────
+
+/** A subject's unfinished app exam (GET /api/tests/summary's `liveExam`). */
+const liveExamWhere = (userId: string, subjectId: string) => ({ userId, kind: 'exam' as const, subjectId, finishedAt: null, source: 'app' as const });
+
+/** The path's order: places first (unset last), then creation, then id (as the path and the summary read it). */
+const byPath = (a: { sortOrder: number | null; createdAt: Date; id: string }, b: { sortOrder: number | null; createdAt: Date; id: string }): number => {
+    const place = (t: { sortOrder: number | null }) => (t.sortOrder === null ? Number.POSITIVE_INFINITY : t.sortOrder);
+    return place(a) - place(b) || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1);
+};
+
+/** At most `max` characters from the start, at a line's end when one is near. */
+function cutTo(text: string, max: number): string {
+    if (text.length <= max) return text;
+    const cut = text.slice(0, max);
+    const nl = cut.lastIndexOf('\n');
+    return nl > max * 0.8 ? cut.slice(0, nl) : cut;
+}
+
+export interface StartExamInput {
+    subjectId: string;
+    /** The lessons it covers (any of the subject's topics with a doc); left out: the done ones. */
+    topicIds?: string[] | undefined;
+    /** Start over: a new exam in place of the unfinished one. */
+    fresh?: boolean | undefined;
+}
+
+/** One of an exam's lessons as its start answers it; `cut`: its notes were cut to its share of EXAM_MATERIAL_MAX. */
+export interface ExamLessonJson {
+    docId: string;
+    title: string;
+    cut: boolean;
+}
+
+/** POST /api/tests { subjectId }: the set (kind exam), its lessons, and the lessons left out (too little in them). */
+export type ExamSetJson = RecallSetJson & { lessons: ExamLessonJson[]; leftOut: string[] };
+
+/** A resumed exam's lessons: its questions' lessons, as they first come (the cut is known only at the start). */
+async function lessonsOfSet(questions: readonly RecallQuestion[]): Promise<ExamLessonJson[]> {
+    const ids = [...new Set(questions.map((q) => q.docId).filter((d): d is string => !!d))];
+    const docs = new Map((await prisma.doc.findMany({ where: { id: { in: ids } }, select: { id: true, title: true } })).map((d) => [d.id, d.title.trim() || 'Untitled']));
+    return ids.map((docId) => ({ docId, title: docs.get(docId) ?? 'Untitled', cut: false }));
+}
+
+/** §4.6: the subject's last two exams' questions (any scorer), with how he did, so a new exam repeats none. */
+async function earlierExamQuestions(userId: string, subjectId: string): Promise<EarlierQuestion[]> {
+    const sets = await prisma.recallSet.findMany({
+        where: { userId, kind: 'exam', subjectId, status: 'ready' },
+        orderBy: { createdAt: 'desc' },
+        take: 2,
+        select: { questions: true, attempts: { select: { questionId: true, grade: true } } },
+    });
+    const out: EarlierQuestion[] = [];
+    for (const set of sets) {
+        const grades = new Map<string, RecallGrade>(set.attempts.map((a) => [a.questionId, a.grade]));
+        for (const q of parseStoredQuestions(set.questions)) out.push({ kind: q.kind, prompt: q.prompt, grade: grades.get(q.id) ?? null });
+    }
+    return out.slice(0, EXAM_EARLIER_MAX);
+}
+
+/** §4.6: up to EXAM_WEAK_SPOTS_MAX open weak spots, one lesson at a time in turn (so the first lessons don't take them all). */
+function examWeakSpots(byTopic: Map<string, WeakSpotRef[]>, lessons: ReadonlyArray<{ topicId: string }>): ExamWeakSpot[] {
+    const lists = lessons.map((l, i) => (byTopic.get(l.topicId) ?? []).map((w) => ({ _id: w._id, text: w.text, lesson: lessonLabel(i) })));
+    const out: ExamWeakSpot[] = [];
+    for (let round = 0; out.length < EXAM_WEAK_SPOTS_MAX && lists.some((l) => l.length > round); round += 1) {
+        for (const list of lists) if (list[round] && out.length < EXAM_WEAK_SPOTS_MAX) out.push(list[round]!);
+    }
+    return out;
+}
+
+/**
+ * POST /api/tests { subjectId, topicIds?, fresh? } (QUIZ_TESTS_PLAN §4.6). The subject's unfinished app exam as it
+ * stands (he resumes it); otherwise, or with fresh, a new one written now from its lessons: the topics with a doc he
+ * can open, in path order, the done ones unless topicIds chooses; a lesson under 150 characters is left out (named in
+ * `leftOut`); their notes share EXAM_MATERIAL_MAX (`cut` says which were cut). One call with the subject's settings
+ * (the exam's count; auto difficulty is hard). With fresh the old exam goes only when the new one is stored.
+ * Errors: 404 not his subject, 422 NOT_ENOUGH_LESSONS (fewer than two lessons with notes), 503 AI_NOT_CONFIGURED,
+ * 402 AI_CAP_REACHED, 502 when the model call fails or can't be read.
+ */
+export async function startExam(userId: string, input: StartExamInput, now: Date = new Date()): Promise<ExamSetJson> {
+    const row = await prisma.subject.findFirst({ where: { id: input.subjectId, userId }, select: { id: true, name: true } });
+    if (!row) throw aiNotFound();
+    const subject = { _id: row.id, name: row.name };
+    if (!input.fresh) {
+        const live = await prisma.recallSet.findFirst({ where: liveExamWhere(userId, row.id), orderBy: { createdAt: 'desc' }, include: { attempts: true } });
+        if (live) return { ...serializeRecallSet(live, row.name, subject), lessons: await lessonsOfSet(parseStoredQuestions(live.questions)), leftOut: [] };
+    }
+
+    const topics = await prisma.topic.findMany({
+        where: { userId, subjectId: row.id, isArchived: false, docId: { not: null } },
+        select: { id: true, title: true, status: true, docId: true, sortOrder: true, createdAt: true, doc: { select: { title: true, trashedAt: true } } },
+    });
+    topics.sort(byPath);
+    const chosen = input.topicIds ? new Set(input.topicIds) : null;
+    const picked = topics.filter((t) => t.doc && !t.doc.trashedAt && (chosen ? chosen.has(t.id) : t.status === 'done'));
+    const lessons: Array<{ topicId: string; docId: string; title: string; material: RecallMaterial }> = [];
+    const leftOut: string[] = [];
+    for (const t of picked) {
+        const material = await docMaterial(userId, t.docId!);
+        if (!material) continue; // he can no longer open it
+        const title = t.doc?.title?.trim() || t.title;
+        if (!hasEnoughContent(material)) leftOut.push(title);
+        else lessons.push({ topicId: t.id, docId: t.docId!, title, material });
+    }
+    if (lessons.length < 2) throw new AiHttpError(422, 'NOT_ENOUGH_LESSONS', 'An exam needs two lessons with notes. Test the lesson instead.');
+    if (!isAiConfigured()) throw aiNotConfigured();
+    await assertUnderCap(userId, now);
+
+    const { settings } = await settingsFor(userId, { subjectId: row.id });
+    const shares = shareOut(lessons.map((l) => l.material.body.length), EXAM_MATERIAL_MAX);
+    const materials = lessons.map((l, i) => ({ ...l.material, body: cutTo(l.material.body, shares[i]!) }));
+    const [earlier, weak] = await Promise.all([earlierExamQuestions(userId, row.id), openWeakSpotsOf(userId, lessons.map((l) => l.topicId))]);
+    const request = examQuestionsRequest({ model: aiModel(), lessons: materials, subject: row.name, earlier, weakSpots: examWeakSpots(weak, lessons), options: examQuestionOptions(settings) });
+    const message = await callClaude(userId, withRefusalFallbacks(request), 'exam questions');
+    await recordAiUsage(userId, 'recall_questions', message);
+    let questions: RecallQuestion[];
+    try {
+        questions = parseQuestionsOutput(responseText(message), settings.examCount, { choice: settings.answers === 'choice', lessonIds: lessons.map((l) => l.docId) });
+    } catch (err) {
+        throw questionsFailure(err);
+    }
+
+    // One live app exam per subject: the check and the write hold the subject's row (the model call ran outside it).
+    const stored = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Subject" WHERE "id" = ${row.id} FOR UPDATE`;
+        const live = await tx.recallSet.findMany({ where: liveExamWhere(userId, row.id), select: { id: true }, orderBy: { createdAt: 'desc' } });
+        // A concurrent start stored its exam first: that one is his (this call's usage is recorded).
+        if (!input.fresh && live[0]) return { id: live[0].id, mine: false };
+        if (live.length) await tx.recallSet.deleteMany({ where: { id: { in: live.map((s) => s.id) } } });
+        const created = await tx.recallSet.create({
+            data: {
+                userId,
+                kind: 'exam',
+                docId: null,
+                topicId: null,
+                subjectId: row.id,
+                cycleNumber: 0,
+                questions: asJson(questions),
+                status: 'ready',
+                model: message.model.slice(0, 100),
+                settings: asJson(settings),
+                passMark: settings.passMark,
+                source: 'app',
+                createdAt: now,
+            },
+            select: { id: true },
+        });
+        return { id: created.id, mine: true };
+    });
+    const set = await prisma.recallSet.findUniqueOrThrow({ where: { id: stored.id }, include: { attempts: true } });
+    return {
+        ...serializeRecallSet(set, row.name, subject),
+        // A concurrent start's exam (not this call's): its own lessons, as a resume reads them.
+        lessons: stored.mine ? lessons.map((l, i) => ({ docId: l.docId, title: l.title, cut: shares[i]! < l.material.body.length })) : await lessonsOfSet(parseStoredQuestions(set.questions)),
+        leftOut: stored.mine ? leftOut : [],
+    };
+}
+
+/**
+ * The finish of an app exam (finishRecall's branch for kind exam): as a test's (the percent and the verdict against
+ * the pass mark kept from the start; unanswered questions weak; nothing moves), plus each lesson's row (in path order)
+ * and every answer with its grade, the scorer's words and the quote (Q6: shown only now). `review` is null: an exam is
+ * no one doc's. Idempotent: the first outcome stays.
+ */
+export async function finishExam(userId: string, set: RecallSet, now: Date = new Date()): Promise<RecallOutcome> {
+    const passMark = set.passMark ?? effectiveSettings(set.settings).passMark;
+    const questions = parseStoredQuestions(set.questions);
+    const docIds = [...new Set(questions.map((q) => q.docId).filter((d): d is string => !!d))];
+    const [docs, topics] = await Promise.all([
+        prisma.doc.findMany({ where: { id: { in: docIds } }, select: { id: true, title: true } }),
+        set.subjectId ? prisma.topic.findMany({ where: { userId, subjectId: set.subjectId, docId: { in: docIds } }, select: { id: true, docId: true, sortOrder: true, createdAt: true } }) : Promise.resolve([]),
+    ]);
+    const titles = new Map(docs.map((d) => [d.id, d.title.trim() || 'Untitled']));
+    const place = new Map([...topics].sort(byPath).map((t, i) => [t.docId!, i]));
+    const ordered = [...docIds].sort((a, b) => (place.get(a) ?? Number.POSITIVE_INFINITY) - (place.get(b) ?? Number.POSITIVE_INFINITY) || docIds.indexOf(a) - docIds.indexOf(b));
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "RecallSet" WHERE "id" = ${set.id} FOR UPDATE`;
+        const current = await tx.recallSet.findUnique({
+            where: { id: set.id },
+            select: { outcome: true, attempts: { select: { questionId: true, grade: true, feedback: true, quote: true, answer: true, selfMark: true } } },
+        });
+        if (!current) throw aiNotFound();
+        const first = parseStoredOutcome(current.outcome);
+        if (first) return first;
+        const counts = countGrades(
+            questions.map((q) => q.id),
+            current.attempts
+        );
+        const verdict = testVerdict(counts, passMark);
+        const result = recallResult(counts);
+        const byQuestion = new Map(current.attempts.map((a) => [a.questionId, a]));
+        const answers: ExamAnswer[] = questions.map((q) => {
+            const a = byQuestion.get(q.id);
+            const base: ExamAnswer = {
+                questionId: q.id,
+                docId: q.docId ?? null,
+                answered: !!a,
+                answer: a?.answer ?? null,
+                grade: a?.grade ?? 'weak',
+                feedback: a ? a.feedback : 'Not answered.',
+                quote: (a ? a.quote : q.sourceQuote) || null,
+            };
+            if (!q.options || q.correct === undefined) return base;
+            const chosen = a && a.selfMark === null && a.answer !== null ? q.options.indexOf(a.answer) : -1;
+            return { ...base, correct: q.correct, choice: chosen >= 0 ? chosen : null };
+        });
+        const lessons: LessonScore[] = ordered.map((docId) => {
+            const c = countGrades(
+                questions.filter((q) => q.docId === docId).map((q) => q.id),
+                current.attempts
+            );
+            return { docId, title: titles.get(docId) ?? 'Untitled', counts: c, scorePct: scorePct(c) };
+        });
+        const outcome: RecallOutcome = { result, effect: { kind: 'none', nextDay: null }, counts, scorePct: verdict.scorePct, passMark, passed: verdict.passed, review: null, lessons, answers };
         await tx.recallSet.update({
             where: { id: set.id },
             data: { finishedAt: now, result, outcome: asJson(outcome), scorePct: verdict.scorePct, passMark, passed: verdict.passed },

@@ -30,6 +30,24 @@ export interface LessonScore {
     scorePct: number;
 }
 
+/**
+ * QUIZ_TESTS_PLAN §4.6: an exam's answer, shown at its end (Q6). `answer` is what he typed or chose (null: "Didn't
+ * know", or not answered); `correct` and `choice` only on a multiple-choice question.
+ */
+export interface ExamAnswer {
+    questionId: string;
+    /** The question's lesson (null: none was named). */
+    docId: string | null;
+    answered: boolean;
+    answer: string | null;
+    /** A question left unanswered counts as weak. */
+    grade: RecallGradeValue;
+    feedback: string;
+    quote: string | null;
+    correct?: number;
+    choice?: number | null;
+}
+
 /** POST /api/recall/sets/:id/finish */
 export interface RecallOutcome {
     result: RecallGradeValue;
@@ -42,6 +60,8 @@ export interface RecallOutcome {
     /** Q9: the lesson's earliest pending review due today or earlier, which a passed test offers to mark done. */
     review?: { revisionId: string } | null;
     lessons?: LessonScore[];
+    /** An exam: every question's answer, its grade and the scorer's words (the grades show only now). */
+    answers?: ExamAnswer[];
 }
 
 /** Q7: round(100 · (strong + partial / 2) / n), in whole numbers (so no float lands a half on the wrong side); 0 when n is 0. */
@@ -117,5 +137,26 @@ export function parseStoredOutcome(value: unknown): RecallOutcome | null {
             return l && typeof l.docId === 'string' && typeof l.title === 'string' && c && Number.isInteger(l.scorePct) ? [{ docId: l.docId, title: l.title, counts: c, scorePct: l.scorePct as number }] : [];
         });
     }
+    if (Array.isArray(v.answers)) out.answers = (v.answers as unknown[]).flatMap((a) => examAnswerOf(a) ?? []);
+    return out;
+}
+
+/** A stored exam answer, or null when malformed. */
+function examAnswerOf(value: unknown): ExamAnswer | null {
+    if (!value || typeof value !== 'object') return null;
+    const a = value as Record<string, unknown>;
+    if (typeof a.questionId !== 'string' || !GRADES.includes(a.grade as RecallGradeValue) || typeof a.answered !== 'boolean') return null;
+    const text = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+    const out: ExamAnswer = {
+        questionId: a.questionId,
+        docId: text(a.docId),
+        answered: a.answered,
+        answer: text(a.answer),
+        grade: a.grade as RecallGradeValue,
+        feedback: text(a.feedback) ?? '',
+        quote: text(a.quote),
+    };
+    if (Number.isInteger(a.correct)) out.correct = a.correct as number;
+    if (a.choice === null || Number.isInteger(a.choice)) out.choice = a.choice as number | null;
     return out;
 }

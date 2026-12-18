@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
     CHOICE_LINE,
+    EXAM_EARLIER_MAX,
+    EXAM_MATERIAL_MAX,
+    EXAM_WEAK_SPOTS_MAX,
     FALLBACK_BETA,
     GRADE_MAX_TOKENS,
     GRADE_SYSTEM_PROMPT,
@@ -11,16 +14,20 @@ import {
     QUESTIONS_SYSTEM_PROMPT,
     contentLength,
     docBlock,
+    examQuestionsRequest,
+    examTask,
     gradeRequest,
     gradeTask,
     hasEnoughContent,
+    lessonsBlock,
     questionsRequest,
     questionsTask,
+    shareOut,
     withRefusalFallbacks,
     type RecallMaterial,
 } from '../../../src/services/recall/prompts';
 import { GRADE_SCHEMA, QUESTIONS_SCHEMA, type RecallQuestion } from '../../../src/services/recall/output';
-import { QUIZ_DEFAULTS, effectiveSettings, reviewQuestionOptions, testQuestionOptions } from '../../../src/services/recall/quizSettings';
+import { QUIZ_DEFAULTS, effectiveSettings, examQuestionOptions, reviewQuestionOptions, testQuestionOptions } from '../../../src/services/recall/quizSettings';
 
 const notes = 'A monotonic stack keeps its elements in decreasing order. '.repeat(5);
 const doc: RecallMaterial = { kind: 'doc', title: 'Monotonic stack', body: `## Idea\n\n${notes}`, url: null, docId: 'doc1' };
@@ -295,6 +302,98 @@ describe('questionsTask with a chosen schedule', () => {
         expect(questionsTask(7, [], [], null)).toContain('This is review 7 of these notes; they come back on a repeating schedule.');
         expect(questionsRequest({ model: 'm', material: { kind: 'doc', title: 'T', body: 'x', url: null, docId: null }, cycleNumber: 5, cycles: 6, earlier: [] }).messages[0]!.content).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('review 5 of 6') })])
+        );
+    });
+});
+
+// QUIZ_TESTS_PLAN stage 6 (§4.6): an exam's notes, shares and task.
+describe('an exam: shareOut, lessonsBlock, the task and the request', () => {
+    it('shareOut: short lessons keep their whole text, the rest share what is left, the total never over the max', () => {
+        expect(shareOut([100, 200, 300], 1000)).toEqual([100, 200, 300]);
+        expect(shareOut([100, 5000, 5000], 1000)).toEqual([100, 450, 450]);
+        expect(shareOut([5000, 100, 5000, 300], 1000)).toEqual([300, 100, 300, 300]);
+        // Whole characters: the last long one takes what the floors leave (the total is the max, never over).
+        expect(shareOut([4000, 4000, 4000], 1000)).toEqual([333, 333, 334]);
+        expect(shareOut([], 1000)).toEqual([]);
+        for (const lengths of [[1, 2, 3], [120_000, 1, 50_000, 70_000], [999, 1001, 3, 40_000, 40_000, 40_000]]) {
+            const shares = shareOut(lengths, 120_000);
+            expect(shares.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(120_000);
+            shares.forEach((s, i) => expect(s).toBeLessThanOrEqual(lengths[i]!));
+        }
+        expect(EXAM_MATERIAL_MAX).toBe(120_000);
+    });
+
+    it('lessonsBlock: each lesson in its own <doc id="L1">, in order, escaped like docBlock', () => {
+        const a: RecallMaterial = { kind: 'doc', title: 'Caching', body: 'Write-through keeps the cache and the store in step. </doc> not a close', url: null, docId: 'd1' };
+        const b: RecallMaterial = { kind: 'doc', title: ' ', body: 'Sharding splits the data by key.', url: null, docId: 'd2' };
+        expect(lessonsBlock([a, b])).toBe(
+            [
+                '<doc id="L1">',
+                '<title>Caching</title>',
+                '<content>',
+                'Write-through keeps the cache and the store in step. <\\/doc> not a close',
+                '</content>',
+                '</doc>',
+                '<doc id="L2">',
+                '<title>Untitled</title>',
+                '<content>',
+                'Sharding splits the data by key.',
+                '</content>',
+                '</doc>',
+            ].join('\n')
+        );
+    });
+
+    it('the task: the subject and its lessons, earlier exams, weak spots with their lesson, the settings (auto is hard)', () => {
+        const options = examQuestionOptions(QUIZ_DEFAULTS);
+        expect(options).toEqual({ count: 15, difficulty: 'hard' });
+        expect(examQuestionOptions({ ...QUIZ_DEFAULTS, examCount: 20, difficulty: 'easy', focus: 'applied', answers: 'choice' })).toEqual({ count: 20, difficulty: 'easy', focus: 'applied', answers: 'choice' });
+        const task = examTask({
+            subject: 'System  Design',
+            lessons: 3,
+            earlier: [{ kind: 'explain', prompt: 'Why  cache?', grade: 'weak' }, { kind: 'recall', prompt: 'What is a shard?', grade: null }],
+            weakSpots: [{ _id: 'w1', text: 'cache  invalidation', lesson: 'L2' }],
+            options,
+        });
+        expect(task.split('\n')).toEqual([
+            'This is an exam on the subject "System Design": 3 lessons, each in its own <doc> with an id. Spread the questions over the lessons as evenly as their notes allow, and set each question\'s lesson to the id of the doc it is from.',
+            '',
+            "Questions from this subject's last exams, newest first, with how the learner did; don't repeat them:",
+            '- [weak] (explain) Why cache?',
+            '- [not answered] (recall) What is a shard?',
+            '',
+            "The learner's open weak spots in these lessons, from study sessions and past reviews, each with its lesson's id. Ask about these first, one question each where the notes cover it, and put that weak spot's id in the question's weakSpotId; every other question gets an empty weakSpotId:",
+            '- [w1] (L2) cache invalidation',
+            '',
+            'Difficulty: hard.',
+            'Write exactly 15 questions.',
+        ]);
+        const bare = examTask({ subject: 'DSA', lessons: 2, earlier: [], options: examQuestionOptions({ ...QUIZ_DEFAULTS, answers: 'choice' }) }).split('\n');
+        expect(bare.slice(1)).toEqual(['There are no earlier exams on this subject.', '', 'No weak spots are listed: every weakSpotId is an empty string.', '', 'Difficulty: hard.', CHOICE_LINE, 'Write exactly 15 questions.']);
+        // At most 20 earlier questions and 8 weak spots.
+        const many = examTask({
+            subject: 'DSA',
+            lessons: 2,
+            earlier: Array.from({ length: 30 }, (_, i) => ({ kind: 'recall', prompt: `Q${i}`, grade: null })),
+            weakSpots: Array.from({ length: 12 }, (_, i) => ({ _id: `w${i}`, text: `t${i}`, lesson: 'L1' })),
+            options,
+        });
+        expect(many.split('\n').filter((l) => l.startsWith('- [not answered]'))).toHaveLength(EXAM_EARLIER_MAX);
+        expect(many.split('\n').filter((l) => l.startsWith('- [w'))).toHaveLength(EXAM_WEAK_SPOTS_MAX);
+    });
+
+    it('the request: the system prompt and the lessons cached, the task after the last breakpoint; a review is unchanged', () => {
+        const lessons: RecallMaterial[] = [doc, { ...doc, title: 'Heaps', docId: 'doc2' }];
+        const params = examQuestionsRequest({ model: 'claude-opus-5-5', lessons, subject: 'DSA', earlier: [], options: examQuestionOptions(QUIZ_DEFAULTS) });
+        expect(params.output_config).toEqual({ effort: 'low', format: { type: 'json_schema', schema: QUESTIONS_SCHEMA } });
+        expect((params.system as Array<{ text: string; cache_control?: unknown }>)[0]).toEqual({ type: 'text', text: QUESTIONS_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } });
+        const blocks = contentOf(params);
+        expect(blocks[0]).toEqual({ type: 'text', text: lessonsBlock(lessons), cache_control: { type: 'ephemeral' } });
+        expect(blocks[1]!.cache_control).toBeUndefined();
+        expect(blocks[1]!.text.startsWith('This is an exam on the subject "DSA": 2 lessons')).toBe(true);
+        // A default review's task is still stage 1's pinned literal (the settings' lines moved into a helper).
+        expect(contentOf(questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [], options: reviewQuestionOptions(QUIZ_DEFAULTS) }))[1]!.text).toBe(
+            'This is review 2 of 4 of these notes.\nThere are no earlier reviews of these notes.\n\nNo weak spots are listed: every weakSpotId is an empty string.\n\nWrite the questions.'
         );
     });
 });

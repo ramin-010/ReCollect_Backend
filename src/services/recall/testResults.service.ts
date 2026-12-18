@@ -186,13 +186,15 @@ export interface TestSummaryJson {
     /** Lessons a test is for: done or in progress, or tested already (so "N of M" never reads 3 of 2). */
     testable: number;
     exams: Array<Pick<TestJson, 'id' | 'at' | 'scorePct' | 'passed' | 'passMark' | 'questions' | 'source' | 'agentName'>>;
+    /** Stage 6: an unfinished exam of this subject in the app (the exam step offers to continue it), or null. */
+    liveExam: string | null;
 }
 
 /** GET /api/tests/summary?subjectId= */
 export async function testSummary(userId: string, subjectId: string): Promise<TestSummaryJson> {
     const subject = await prisma.subject.findFirst({ where: { id: subjectId, userId }, select: { id: true, name: true } });
     if (!subject) throw notFound();
-    const [quiz, topics, exams] = await Promise.all([
+    const [quiz, topics, exams, liveExam] = await Promise.all([
         settingsFor(userId, { subjectId: subject.id }),
         prisma.topic.findMany({
             where: { userId, subjectId: subject.id, isArchived: false, docId: { not: null } },
@@ -204,6 +206,7 @@ export async function testSummary(userId: string, subjectId: string): Promise<Te
             take: SUMMARY_EXAMS_MAX,
             select: TEST_SELECT,
         }),
+        prisma.recallSet.findFirst({ where: { userId, kind: 'exam', subjectId: subject.id, finishedAt: null, source: 'app' }, orderBy: { createdAt: 'desc' }, select: { id: true } }),
     ]);
     // The path's order: places first (unset last), then creation, then id.
     const place = (t: { sortOrder: number | null }) => (t.sortOrder === null ? Number.POSITIVE_INFINITY : t.sortOrder);
@@ -220,5 +223,6 @@ export async function testSummary(userId: string, subjectId: string): Promise<Te
             const t = testJson(row);
             return { id: t.id, at: t.at, scorePct: t.scorePct, passed: t.passed, passMark: t.passMark, questions: t.questions, source: t.source, agentName: t.agentName };
         }),
+        liveExam: liveExam?.id ?? null,
     };
 }

@@ -125,6 +125,19 @@ export function testQuestionOptions(s: QuizSettings): QuestionOptions {
 }
 
 /**
+ * §4.6, Q4: what an exam's request says (its own task names the subject and the lessons). Always the exam's number and
+ * a difficulty (auto is hard for an exam), the kind of question when it isn't mixed, multiple choice when set.
+ */
+export function examQuestionOptions(s: QuizSettings): QuestionOptions {
+    return {
+        count: s.examCount,
+        difficulty: s.difficulty === 'auto' ? 'hard' : s.difficulty,
+        ...(s.focus !== 'mixed' ? { focus: s.focus } : {}),
+        ...(s.answers === 'choice' ? { answers: 'choice' as const } : {}),
+    };
+}
+
+/**
  * §4.3, a set written before the settings changed: whether two snapshots write the same review quiz. Only what shapes
  * its questions counts (the number, the difficulty, the kind, typed or multiple choice); the exam's count and the pass
  * mark don't, so changing them never pays for a new set.

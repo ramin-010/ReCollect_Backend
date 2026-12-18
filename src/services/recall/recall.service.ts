@@ -14,7 +14,7 @@
 // with other settings is written again at the next start.
 import type { Prisma, RecallAttempt, RecallGrade, RecallSet } from '@prisma/client';
 import { prisma } from '../../db/prisma';
-import { serializeRecallAttempt, serializeRecallSet, type RecallAttemptJson, type RecallSetJson } from '../../db/serializers/recall';
+import { serializeRecallAttempt, serializeRecallSet, type HeldAnswerJson, type RecallAttemptJson, type RecallSetJson } from '../../db/serializers/recall';
 import type { ChainRevisionJson } from '../../db/serializers/learning';
 import { addDays, isMastered, LearningError } from '../learning';
 import { loadLearningContext, toEngineRevision } from '../learningDb/common';
@@ -24,7 +24,7 @@ import { aiBadRequest, aiConflict, aiFailed, aiNotConfigured, aiNotFound, noCont
 import { assertUnderCap, recordAiUsage } from '../claude/usage.service';
 import { docMaterial, earlierQuestions, findRecallRevision, itemTitle, materialOf, settingsForRevision, type RecallRevision } from './material';
 import { lessonOf } from '../docs/docTree.service';
-import { finishTest } from './tests.service';
+import { finishExam, finishTest } from './tests.service';
 import { MAX_QUESTIONS, ModelOutputError, parseGradeOutput, parseQuestionsOutput, parseStoredQuestions, responseText, type RecallQuestion } from './output';
 import { AGAIN_IN_DAYS, countGrades, intendedEffect, parseStoredOutcome, recallResult, type RecallEffect, type RecallOutcome } from './outcome';
 import { gradeRequest, hasEnoughContent, questionsRequest, withRefusalFallbacks, type RecallMaterial } from './prompts';
@@ -186,29 +186,43 @@ interface AttemptData {
     quote: string | null;
 }
 
-/** The text a set's answers are graded against: a test's doc (QUIZ_TESTS_PLAN §4.5), else the review's item. */
+/**
+ * The text a set's answers are graded against: a test's doc (QUIZ_TESTS_PLAN §4.5), else the review's item. An exam's
+ * typed answers are graded without the notes (§4.6: against the question's answer key and source quote), which keeps
+ * each grading call small.
+ */
 async function materialForSet(userId: string, set: Pick<RecallSet, 'revisionId' | 'kind' | 'docId'>): Promise<RecallMaterial | null> {
+    if (set.kind === 'exam') return null;
     if (set.kind === 'test') return set.docId ? docMaterial(userId, set.docId) : null;
     const rev = set.revisionId ? await findRecallRevision(userId, set.revisionId) : null;
     return rev ? materialOf(userId, rev) : null;
 }
 
-/** Where an answer's weak spot opens or clears: a review's topic; a test's lesson (the doc's, or the lesson above a page). */
-async function weakSpotTopicOf(userId: string, set: Pick<RecallSet, 'revisionId' | 'kind' | 'docId'>): Promise<string | null> {
+/**
+ * Where an answer's weak spot opens or clears: a review's topic; a test's lesson (the doc's, or the lesson above a
+ * page); an exam question's own lesson (none when the question names none).
+ */
+async function weakSpotTopicOf(userId: string, set: Pick<RecallSet, 'revisionId' | 'kind' | 'docId'>, question: RecallQuestion): Promise<string | null> {
+    if (set.kind === 'exam') return question.docId ? ((await lessonOf(question.docId, userId))?.topicId ?? null) : null;
     if (set.kind === 'test') return set.docId ? ((await lessonOf(set.docId, userId))?.topicId ?? null) : null;
     const rev = set.revisionId ? await prisma.revision.findUnique({ where: { id: set.revisionId }, select: { topicId: true } }) : null;
     return rev?.topicId ?? null;
 }
 
+/** A test's or an exam's first answer to a question stands (a second could turn a wrong one right once it is shown). */
+const alreadyAnswered = (sitting: string) => aiConflict(`This question of the ${sitting} is answered already.`, 'ALREADY_ANSWERED');
+
 /**
  * POST /api/recall/sets/:id/answer. A self-mark grades without a model call (knew → strong,
  * didnt → weak; the quote is the question's source passage). A typed answer is graded by Claude.
- * Re-answering a question replaces its attempt. 409 once the set is finished.
+ * Re-answering a review's question replaces its attempt. 409 once the set is finished.
  * QUIZ_TESTS_PLAN Q5: a test or an exam takes no "Knew it" (400 NO_SELF_MARK); "Didn't know" is weak.
  * Stage 5: a chosen option is graded by code, with no model call: strong when it is the right one, else weak; the
  * attempt keeps the option's text. An answer to a multiple-choice question says which option was right (`correct`).
+ * Stage 6: in a test or an exam the first answer to a question stands (409 ALREADY_ANSWERED, before any model call).
+ * An exam's answer is held (Q6): `{ questionId, held: true }`; its grade, words and right option come with the finish.
  */
-export async function answerRecall(userId: string, setId: string, input: RecallAnswerInput, now: Date = new Date()): Promise<RecallAttemptJson> {
+export async function answerRecall(userId: string, setId: string, input: RecallAnswerInput, now: Date = new Date()): Promise<RecallAttemptJson | HeldAnswerJson> {
     const set = await prisma.recallSet.findFirst({ where: { id: setId, userId } });
     if (!set) throw aiNotFound();
     const sitting = set.kind;
@@ -217,6 +231,8 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     if (set.status !== 'ready') throw aiConflict(`This ${sitting} has no questions yet.`, 'NOT_READY');
     const question = parseStoredQuestions(set.questions).find((q) => q.id === input.questionId);
     if (!question) throw aiBadRequest(`There is no such question in this ${sitting}.`, 'UNKNOWN_QUESTION');
+    const firstStands = set.kind !== 'review';
+    if (firstStands && (await prisma.recallAttempt.count({ where: { setId, questionId: question.id } })) > 0) throw alreadyAnswered(sitting);
 
     let attempt: AttemptData;
     if (input.choice !== undefined) {
@@ -259,6 +275,12 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
         const rows = await tx.$queryRaw<Array<{ finishedAt: Date | null }>>`SELECT "finishedAt" FROM "RecallSet" WHERE "id" = ${setId} FOR UPDATE`;
         if (!rows[0]) throw aiNotFound();
         if (rows[0].finishedAt) throw aiConflict(`This ${sitting} is finished.`, 'FINISHED');
+        if (firstStands) {
+            // Under the set's row lock: a concurrent answer to the same question stored first, so this one is refused.
+            if ((await tx.recallAttempt.count({ where: { setId, questionId: question.id } })) > 0) throw alreadyAnswered(sitting);
+            await tx.recallAttempt.create({ data: { setId, questionId: question.id, ...attempt }, select: { id: true } });
+            return;
+        }
         await tx.recallAttempt.upsert({
             where: { setId_questionId: { setId, questionId: question.id } },
             create: { setId, questionId: question.id, ...attempt },
@@ -268,10 +290,12 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     });
     // Weak spots both ways (SYNC_SPINE_SPEC 1.2): never fails the answer.
     try {
-        await weakSpotsAfterAnswer(userId, await weakSpotTopicOf(userId, set), question, attempt.grade, now);
+        await weakSpotsAfterAnswer(userId, await weakSpotTopicOf(userId, set, question), question, attempt.grade, now);
     } catch (err) {
         console.error('[recall] weak spots after an answer:', err);
     }
+    // Q6: an exam's grade is stored and not shown; nothing of it (nor the right option) leaves before the finish.
+    if (set.kind === 'exam') return { questionId: question.id, held: true };
     return serializeRecallAttempt({ questionId: question.id, ...attempt }, question);
 }
 
@@ -325,9 +349,10 @@ export async function finishRecall(userId: string, setId: string, now: Date = ne
     const stored = parseStoredOutcome(set.outcome);
     if (stored) return stored;
     if (set.status !== 'ready') throw aiConflict('This review has no questions yet.', 'NOT_READY');
-    // QUIZ_TESTS_PLAN §4.5: a test works out its percent and verdict and moves nothing. Only a review moves a revision
-    // (an app exam's finish comes with stage 6).
+    // QUIZ_TESTS_PLAN §4.5-4.6: a test or an exam works out its percent and verdict and moves nothing (an exam adds its
+    // lessons' rows and every answer). Only a review moves a revision.
     if (set.kind === 'test') return finishTest(userId, set, now);
+    if (set.kind === 'exam') return finishExam(userId, set, now);
     if (!set.revisionId) throw aiConflict('This sitting is not a review.', 'NOT_A_REVIEW');
 
     const counts = countGrades(

@@ -10,7 +10,7 @@
 // structured outputs (JSON schemas in ./output.ts) so the answer always parses.
 import type Anthropic from '@anthropic-ai/sdk';
 import { REVISION_CYCLES } from '../learning';
-import { GRADE_SCHEMA, QUESTIONS_SCHEMA, type RecallGradeValue, type RecallQuestion } from './output';
+import { GRADE_SCHEMA, QUESTIONS_SCHEMA, lessonLabel, type RecallGradeValue, type RecallQuestion } from './output';
 
 export type CreateParams = Anthropic.Messages.MessageCreateParamsNonStreaming;
 export type BetaCreateParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
@@ -126,6 +126,42 @@ export function docBlock(m: RecallMaterial | null): string {
     return lines.join('\n');
 }
 
+/** QUIZ_TESTS_PLAN §4.6: all of an exam's lessons' text, in characters (the lessons' shares of it: shareOut). */
+export const EXAM_MATERIAL_MAX = 120_000;
+
+/**
+ * §4.6, pure: each lesson's share of `max` characters. A lesson shorter than an equal share keeps its whole length and
+ * its unused share goes to the longer ones; the total is never over `max`. Shares are in the lessons' own order.
+ */
+export function shareOut(lengths: readonly number[], max: number): number[] {
+    const out = lengths.map(() => 0);
+    let left = Math.max(Math.trunc(max), 0);
+    // Shortest first: each takes the smaller of its length and an equal share of what is left.
+    const order = lengths.map((_, i) => i).sort((a, b) => lengths[a]! - lengths[b]! || a - b);
+    order.forEach((i, k) => {
+        const share = Math.floor(left / (order.length - k));
+        const take = Math.min(Math.max(Math.trunc(lengths[i]!), 0), share);
+        out[i] = take;
+        left -= take;
+    });
+    return out;
+}
+
+/**
+ * §4.6: an exam's notes block (cached): each lesson as its own `<doc id="L1">` … `</doc>`, in path order, with the
+ * same escaping as docBlock. The same lessons in the same order are the same bytes.
+ */
+export function lessonsBlock(lessons: readonly RecallMaterial[]): string {
+    return lessons
+        .map((m, i) => {
+            const lines = [`<doc id="${lessonLabel(i)}">`, `<title>${escapeTags(m.title.trim() || 'Untitled')}</title>`];
+            if (m.url) lines.push(`<link>${escapeTags(m.url.trim())}</link>`);
+            lines.push('<content>', escapeTags(m.body.trim()), '</content>', '</doc>');
+            return lines.join('\n');
+        })
+        .join('\n');
+}
+
 // ─── Per-request text (after the last cache breakpoint) ────────────────
 
 const MAX_EARLIER = 10;
@@ -206,12 +242,60 @@ export function questionsTask(
     } else {
         lines.push('', 'No weak spots are listed: every weakSpotId is an empty string.');
     }
-    lines.push('');
+    lines.push('', ...settingsLines(options));
+    return lines.join('\n');
+}
+
+/** The settings' lines (one for each that is set), then the last line: the count, or "Write the questions.". */
+function settingsLines(options: QuestionOptions): string[] {
+    const lines: string[] = [];
     if (options.difficulty) lines.push(`Difficulty: ${options.difficulty}.`);
     if (options.focus) lines.push(FOCUS_LINES[options.focus]);
     if (options.answers === 'choice') lines.push(CHOICE_LINE);
     const count = options.count ? Math.max(Math.trunc(options.count), 1) : 0;
     lines.push(count ? `Write exactly ${count} questions.` : 'Write the questions.');
+    return lines;
+}
+
+/** §4.6: an exam lists up to this many questions of the subject's last two exams, and this many open weak spots. */
+export const EXAM_EARLIER_MAX = 20;
+export const EXAM_WEAK_SPOTS_MAX = 8;
+
+/** An open weak spot of one of an exam's lessons, with that lesson's label (L1…). */
+export interface ExamWeakSpot extends WeakSpotRef {
+    lesson: string;
+}
+
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * QUIZ_TESTS_PLAN §4.6: an exam's task (after the last cache breakpoint): the subject and its lessons, the questions of
+ * its last exams not to repeat, the lessons' open weak spots with their lesson, then the settings' lines (the exam's
+ * count; auto difficulty is hard).
+ */
+export function examTask(input: { subject: string; lessons: number; earlier: readonly EarlierQuestion[]; weakSpots?: readonly ExamWeakSpot[]; options: QuestionOptions }): string {
+    const n = Math.max(Math.trunc(input.lessons), 1);
+    const lines = [
+        `This is an exam on the subject "${oneLine(input.subject) || 'Untitled'}": ${n} ${n === 1 ? 'lesson' : 'lessons'}, each in its own <doc> with an id. Spread the questions over the lessons as evenly as their notes allow, and set each question's lesson to the id of the doc it is from.`,
+    ];
+    const listed = input.earlier.slice(0, EXAM_EARLIER_MAX);
+    if (listed.length > 0) {
+        lines.push('', "Questions from this subject's last exams, newest first, with how the learner did; don't repeat them:");
+        for (const q of listed) lines.push(`- [${q.grade ?? 'not answered'}] (${q.kind}) ${oneLine(q.prompt)}`);
+    } else {
+        lines.push('There are no earlier exams on this subject.');
+    }
+    const spots = (input.weakSpots ?? []).slice(0, EXAM_WEAK_SPOTS_MAX);
+    if (spots.length > 0) {
+        lines.push(
+            '',
+            "The learner's open weak spots in these lessons, from study sessions and past reviews, each with its lesson's id. Ask about these first, one question each where the notes cover it, and put that weak spot's id in the question's weakSpotId; every other question gets an empty weakSpotId:"
+        );
+        for (const w of spots) lines.push(`- [${w._id}] (${w.lesson}) ${oneLine(w.text)}`);
+    } else {
+        lines.push('', 'No weak spots are listed: every weakSpotId is an empty string.');
+    }
+    lines.push('', ...settingsLines(input.options));
     return lines.join('\n');
 }
 
@@ -264,7 +348,37 @@ export function questionsRequest(input: {
     };
 }
 
-/** Grading one typed answer against the notes (null when the notes are gone). */
+/**
+ * QUIZ_TESTS_PLAN §4.6: writing an exam's questions. The system prompt and the lessons' block (each cut to its share)
+ * are cached; the task comes after the last breakpoint.
+ */
+export function examQuestionsRequest(input: {
+    model: string;
+    lessons: readonly RecallMaterial[];
+    subject: string;
+    earlier: readonly EarlierQuestion[];
+    weakSpots?: readonly ExamWeakSpot[];
+    options: QuestionOptions;
+}): CreateParams {
+    return {
+        model: input.model,
+        max_tokens: QUESTIONS_MAX_TOKENS,
+        thinking: { type: 'adaptive' },
+        output_config: { effort: RECALL_EFFORT, format: { type: 'json_schema', schema: QUESTIONS_SCHEMA } },
+        system: [{ type: 'text', text: QUESTIONS_SYSTEM_PROMPT, cache_control: EPHEMERAL }],
+        messages: [
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', text: lessonsBlock(input.lessons), cache_control: EPHEMERAL },
+                    { type: 'text', text: examTask({ subject: input.subject, lessons: input.lessons.length, earlier: input.earlier, weakSpots: input.weakSpots ?? [], options: input.options }) },
+                ],
+            },
+        ],
+    };
+}
+
+/** Grading one typed answer against the notes (null when the notes are gone, or an exam's: graded without them). */
 export function gradeRequest(input: { model: string; material: RecallMaterial | null; question: RecallQuestion; answer: string }): CreateParams {
     return {
         model: input.model,

@@ -46,19 +46,22 @@ describe('the JSON schemas sent as output_config.format', () => {
         expect((QUESTIONS_SCHEMA as any).additionalProperties).toBe(false);
         expect((QUESTIONS_SCHEMA as any).required).toEqual(['questions']);
         expect(items.additionalProperties).toBe(false);
-        expect(items.required).toEqual(['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct']);
+        expect(items.required).toEqual(['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct', 'lesson']);
         expect(items.properties.kind.enum).toEqual([...RECALL_KINDS]);
     });
 
-    // QUIZ_TESTS_PLAN stage 5: the two multiple-choice fields are the only change (the hash is the schema before them).
-    it('questions: options (strings) and correct (an integer) added, and nothing else changed', () => {
+    // QUIZ_TESTS_PLAN stages 5 and 6: the two multiple-choice fields and the exam's lesson are the only changes (the
+    // hash is the schema before them, taken from the code before stage 5).
+    it('questions: options (strings), correct (an integer) and lesson (a string) added, and nothing else changed', () => {
         const items = (QUESTIONS_SCHEMA as any).properties.questions.items;
         expect(items.properties.options).toMatchObject({ type: 'array', items: { type: 'string' } });
         expect(items.properties.correct).toMatchObject({ type: 'integer' });
+        expect(items.properties.lesson).toMatchObject({ type: 'string' });
         const before = structuredClone(QUESTIONS_SCHEMA) as any;
         delete before.properties.questions.items.properties.options;
         delete before.properties.questions.items.properties.correct;
-        before.properties.questions.items.required = before.properties.questions.items.required.filter((k: string) => k !== 'options' && k !== 'correct');
+        delete before.properties.questions.items.properties.lesson;
+        before.properties.questions.items.required = before.properties.questions.items.required.filter((k: string) => !['options', 'correct', 'lesson'].includes(k));
         expect(createHash('sha256').update(JSON.stringify(before)).digest('hex')).toBe('88d9f650f78611a8289f39e357be9e6dbef3c589ee063034f5d59deb126b973e');
     });
 
@@ -220,6 +223,30 @@ describe('multiple choice in parseQuestionsOutput', () => {
         expect(read[0]).toEqual({ id: 'q1', kind: 'recall', prompt: 'P1', answerKey: 'K1', sourceQuote: 'S1', options: OPTIONS, correct: 2 });
         expect(read[1]).toEqual({ id: 'q2', kind: 'recall', prompt: 'P2', answerKey: 'K2', sourceQuote: 'S2' });
         expect(read[2]).toEqual({ id: 'q3', kind: 'recall', prompt: 'P3', answerKey: 'K3', sourceQuote: 'S3' });
+    });
+});
+
+// QUIZ_TESTS_PLAN stage 6: an exam question names its lesson (L1, L2, … in the notes block's order).
+describe('parseQuestionsOutput with an exam’s lessons', () => {
+    const ids = ['docA', 'docB', 'docC'];
+
+    it('a label becomes that lesson’s doc id; an unknown label, an empty one or no lessons give none', () => {
+        const parsed = parseQuestionsOutput(
+            out([q({ prompt: 'A?', lesson: 'L2' }), q({ prompt: 'B?', lesson: ' l3 ' }), q({ prompt: 'C?', lesson: 'L4' }), q({ prompt: 'D?', lesson: '' }), q({ prompt: 'E?', lesson: 'docA' }), q({ prompt: 'F?' })]),
+            10,
+            { lessonIds: ids }
+        );
+        expect(parsed.map((x) => x.docId ?? null)).toEqual(['docB', 'docC', null, null, 'docA', null]);
+        // A review or a test (no lessons): the field is ignored.
+        expect(parseQuestionsOutput(out([q({ lesson: 'L1' })])).map((x) => x.docId)).toEqual([undefined]);
+    });
+
+    it('the lesson rides with multiple choice, and parseStoredQuestions keeps it', () => {
+        const options = ['Decreasing', 'Increasing', 'Pushed order', 'By index'];
+        const [one] = parseQuestionsOutput(out([q({ lesson: 'L1', options, correct: 0 })]), 5, { choice: true, lessonIds: ids, random: () => 0.5 });
+        expect(one).toMatchObject({ docId: 'docA', options: expect.any(Array), correct: expect.any(Number) });
+        expect(parseStoredQuestions(JSON.parse(JSON.stringify([one])))[0]).toEqual(one);
+        expect(parseStoredQuestions([{ id: 'q1', kind: 'recall', prompt: 'P', answerKey: 'K', sourceQuote: '', docId: 5 }])[0]!.docId).toBeUndefined();
     });
 });
 

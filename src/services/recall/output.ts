@@ -9,6 +9,8 @@
 // QUIZ_TESTS_PLAN stage 5: a multiple-choice question carries four options and the right one's position (`correct`).
 // The server shuffles the options (the right one's position never leans on the model) and keeps them only when the
 // request asked for multiple choice; any other question is a typed one, so a set can never be unanswerable.
+// Stage 6: an exam's notes are several docs (L1, L2, …); each question names its lesson, kept as the lesson's doc id
+// only when it is one of the exam's (else the question has none).
 import { z } from 'zod';
 
 export const RECALL_KINDS = ['recall', 'apply', 'explain', 'pattern', 'complexity', 'edge'] as const;
@@ -43,7 +45,12 @@ export interface RecallQuestion {
     options?: string[];
     /** The right option's position in `options` (0 to 3). */
     correct?: number;
+    /** QUIZ_TESTS_PLAN §4.6: an exam question's lesson (the doc it was written from). */
+    docId?: string;
 }
+
+/** QUIZ_TESTS_PLAN §4.6: an exam's lessons are labelled L1, L2, … in its notes block (the model copies the label). */
+export const lessonLabel = (index: number): string => `L${index + 1}`;
 
 // ─── JSON schemas for the API (structured outputs) ─────────────────────
 
@@ -73,8 +80,9 @@ export const QUESTIONS_SCHEMA: Record<string, unknown> = {
                         description: 'Multiple choice only: exactly four short answers, one of them correct. An empty list unless the request asks for multiple choice.',
                     },
                     correct: { type: 'integer', description: 'Multiple choice only: the position (0 to 3) of the correct answer in options. -1 unless the request asks for multiple choice.' },
+                    lesson: { type: 'string', description: 'The id of the doc the question is from when the notes are several docs, else an empty string.' },
                 },
-                required: ['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct'],
+                required: ['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct', 'lesson'],
                 additionalProperties: false,
             },
         },
@@ -131,6 +139,8 @@ const zQuestionsOutput = z.object({
             // Lenient: a batch planned before stage 5 answers without them, and odd options make a typed question.
             options: z.array(z.string()).optional().catch(undefined),
             correct: z.number().optional().catch(undefined),
+            // Lenient too (stage 6): a batch or a call made before the field answers without it.
+            lesson: z.string().optional().catch(undefined),
         })
     ),
 });
@@ -213,6 +223,17 @@ export interface ParseQuestionsOptions {
     choice?: boolean;
     /** The shuffle's numbers in [0, 1) (a test seeds it); Math.random by default. */
     random?: () => number;
+    /** QUIZ_TESTS_PLAN §4.6, an exam: its lessons' doc ids in the notes block's order (L1 is the first). */
+    lessonIds?: readonly string[];
+}
+
+/** An exam question's lesson: its label (L1…) or a lesson's own id, kept only when it is one of the exam's lessons. */
+function lessonDoc(lesson: string | undefined, ids: readonly string[] | undefined): string | undefined {
+    const t = lesson?.trim();
+    if (!t || !ids?.length) return undefined;
+    const label = /^l(\d+)$/i.exec(t);
+    if (label) return ids[Number(label[1]) - 1];
+    return ids.includes(t) ? t : undefined;
 }
 
 /**
@@ -237,6 +258,7 @@ export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS, 
         seen.add(key);
         const weakSpotId = q.weakSpotId?.trim();
         const choice = opts.choice ? choiceOf(q.options, q.correct) : null;
+        const docId = lessonDoc(q.lesson, opts.lessonIds);
         out.push({
             id: `q${out.length + 1}`,
             kind: q.kind,
@@ -245,6 +267,7 @@ export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS, 
             sourceQuote: clip(q.sourceQuote.trim(), MAX_QUOTE_CHARS),
             ...(weakSpotId ? { weakSpotId } : {}),
             ...(choice ? shuffleChoice(choice, opts.random) : {}),
+            ...(docId ? { docId } : {}),
         });
         if (out.length >= limit) break;
     }
@@ -278,6 +301,8 @@ const zStoredQuestion = z.object({
     weakSpotId: z.string().optional().catch(undefined),
     options: z.array(z.string()).optional().catch(undefined),
     correct: z.number().optional().catch(undefined),
+    // An exam question's lesson (an app exam's, or an agent's recorded exam).
+    docId: z.string().optional().catch(undefined),
 });
 
 /** RecallSet.questions as written by this module; malformed entries are skipped (bad options: a typed question). */
@@ -287,9 +312,9 @@ export function parseStoredQuestions(value: unknown): RecallQuestion[] {
     for (const item of value) {
         const q = zStoredQuestion.safeParse(item);
         if (!q.success || !q.data.prompt) continue;
-        const { weakSpotId, options, correct, ...rest } = q.data;
+        const { weakSpotId, options, correct, docId, ...rest } = q.data;
         const choice = options === undefined && correct === undefined ? null : choiceOf(options, correct);
-        out.push({ ...rest, ...(weakSpotId ? { weakSpotId } : {}), ...(choice ?? {}) });
+        out.push({ ...rest, ...(weakSpotId ? { weakSpotId } : {}), ...(choice ?? {}), ...(docId ? { docId } : {}) });
     }
     return out;
 }

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { requireUser } from '../middlwares/auth';
 import { agentActor } from '../services/agent/agentEditLog';
-import { TEST_ANSWER_MAX, TEST_FEEDBACK_MAX, TEST_PROMPT_MAX, TEST_QUESTIONS_MAX, discardTest, recordAgentTest, startTest } from '../services/recall/tests.service';
+import { TEST_ANSWER_MAX, TEST_FEEDBACK_MAX, TEST_PROMPT_MAX, TEST_QUESTIONS_MAX, discardTest, recordAgentTest, startExam, startTest } from '../services/recall/tests.service';
 import { docTests, testSummary } from '../services/recall/testResults.service';
 import { handler, ok, parse, zId } from './learning/common';
 
@@ -29,10 +29,20 @@ export const recordTest = handler(async (req, res) => {
     ok(res, await recordAgentTest(agentActor(req), parse(recordSchema, req.body)), 201);
 });
 
-/** POST /api/tests { docId, fresh? } → the test's set (Recall's set JSON, kind test): resumed, or written now. */
+/** A test of a doc, or (stage 6) an exam on a subject's lessons: exactly one of docId and subjectId. */
+const startSchema = z.union([
+    z.strictObject({ docId: zId, fresh: z.boolean().optional() }),
+    z.strictObject({ subjectId: zId, topicIds: z.array(zId).max(200).optional(), fresh: z.boolean().optional() }),
+]);
+
+/**
+ * POST /api/tests { docId, fresh? } → the test's set (Recall's set JSON, kind test): resumed, or written now.
+ * POST /api/tests { subjectId, topicIds?, fresh? } → the exam's set (kind exam) with its lessons and those left out.
+ */
 export const startTestHandler = handler(async (req, res) => {
-    const body = parse(z.strictObject({ docId: zId, fresh: z.boolean().optional() }), req.body);
-    ok(res, await startTest(requireUser(req).id, body));
+    const body = parse(startSchema, req.body);
+    const userId = requireUser(req).id;
+    ok(res, 'subjectId' in body ? await startExam(userId, body) : await startTest(userId, body));
 });
 
 /** DELETE /api/tests/:id → { deleted: true } (an unfinished app test of his). */
