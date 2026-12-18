@@ -1,7 +1,7 @@
 // TIME_TRUTH_PLAN stage 3: a row keeps when its time happened (spans), the hook names its day and the server picks
 // that day's row under the chat's key, an agent's checkpoint never estimates over the hook's time, and the hook can
 // take back a row it sent.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/db/prisma';
 import { upsertSessionByKey } from '../../src/services/learningDb/sessions.service';
 import { addDays, today as todayIn } from '../../src/services/learning';
@@ -12,6 +12,13 @@ const TZ = 'Asia/Kolkata';
 /** 10:00 IST on a day, as ISO, plus minutes. */
 const ist = (day: string, minutes = 0) => new Date(Date.parse(`${day}T04:30:00Z`) + minutes * 60_000).toISOString();
 const sec = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+afterEach(() => vi.useRealTimers());
+/** The server's clock at a moment (only Date is faked; real timers again after each test). */
+const serverClockAt = (at: Date) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+};
 
 async function hookFor() {
     const user = await createTestUser();
@@ -90,6 +97,9 @@ describe('the hook and an agent write one row', () => {
         const { user, hook } = await hookFor();
         const d = todayIn(TZ);
         const chat = asAgent((await createTestToken(user)).token, 'Claude Code');
+        // The checkpoint starts the row at the server's clock, and the hook's 10:00 start replaces it only when earlier:
+        // the server runs at 10:30 IST that day, so it holds at any hour (on the real clock it failed before 10:00 IST).
+        serverClockAt(new Date(ist(d, 30)));
         await chat.put('/api/sessions/by-key/cc_e', { title: 'Started', project: 'second_brain' });
         const res = await hook.put('/api/sessions/by-key/cc_e', piece(d, 0, 25));
         expect(res.body.data.session).toMatchObject({ title: 'Started', minutes: 25, startedAt: ist(d, 0), timedBy: 'hook' });

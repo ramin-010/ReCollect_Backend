@@ -2,7 +2,7 @@
 // (Haiku), digests what the gate keeps (Sonnet), writes notes and the buddy's items, and deletes the
 // piece; plain coding requests end at the gate; paused, too old or failing pieces are dropped and
 // counted; only counts stay. The done-when items of B2, on a fake Claude.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/db/prisma';
 import { setAiClientForTests } from '../../src/services/claude/client';
 import { drainBuddyQueue } from '../../src/services/buddy/worker';
@@ -25,7 +25,13 @@ beforeEach(async () => {
     fake.reset();
     await prisma.buddyChunk.deleteMany({});
 });
+afterEach(() => vi.useRealTimers());
 
+/** The server's clock at a moment (only Date is faked; real timers again after each test). */
+const serverClockAt = (at: Date) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+};
 const KEY = `sk-ant-api03-${'Ab1'.repeat(12)}`;
 const words = (chat: ReturnType<typeof asAgent>, seq: number, texts: string[], over: Record<string, unknown> = {}) =>
     chat.post('/api/buddy/words', { sessionKey: 'cc_s1', seq, project: 'second_brain', messages: texts.map((text, i) => ({ at: new Date(Date.UTC(2026, 10, 16, 9, i)).toISOString(), text })), ...over });
@@ -61,6 +67,11 @@ describe('the capture queue', () => {
 
     it('done when: a task and a private worry from one message; the piece is gone; the task is accepted from Suggested', async () => {
         const { user, hook } = await hookUser();
+        // The usage view reads the last 30 days from the server's clock: the server runs at the drain's own moment on
+        // Monday 16 Nov, so the words, the drain and the view share that day on any real day (on the real clock the
+        // drain's day fell out of the view from 12-16).
+        const DRAIN = new Date(Date.UTC(2026, 10, 16, 10, 0));
+        serverClockAt(DRAIN);
         await words(hook, 1, ['fix the flaky test in the hook', "remind me to send the form by Friday, and I'm worried I'm behind on graphs", 'yes do it']);
         fake.push(
             fakeMessage({ labels: [{ i: 1, label: 'none' }, { i: 2, label: 'item' }, { i: 3, label: 'none' }] }, { model: 'claude-haiku-5-5' }),
@@ -72,7 +83,7 @@ describe('the capture queue', () => {
                 { model: 'claude-sonnet-5-5' }
             )
         );
-        const r = await drainBuddyQueue(new Date(Date.UTC(2026, 10, 16, 10, 0)));
+        const r = await drainBuddyQueue(DRAIN);
         expect(r).toEqual({ digested: 1, dropped: 0, failed: 0, waiting: 0 });
         expect(fake.calls.map((c) => c.output_config?.format?.schema)).toEqual([GATE_SCHEMA, DIGEST_SCHEMA]);
         // The digest saw the kept message as KEEP and its neighbours as context only.
@@ -95,7 +106,7 @@ describe('the capture queue', () => {
 
         const usage = (await api(user).get('/api/buddy/usage')).body.data;
         expect(usage.month.capUsd).toBe(25);
-        // Words land on the real day, the drain on 2026-11-16: sum the days so the date of the run doesn't matter.
+        // The words and the drain both land on 2026-11-16 (the server's clock above); the days are still summed.
         const days = usage.days as Array<Record<string, number> & { steps: Record<string, unknown> }>;
         const total = (k: string) => days.reduce((s, d) => s + (d[k] ?? 0), 0);
         expect({ seen: total('seen'), kept: total('kept'), chunks: total('chunks'), notes: total('notes'), items: total('items') }).toEqual({ seen: 3, kept: 1, chunks: 1, notes: 1, items: 1 });

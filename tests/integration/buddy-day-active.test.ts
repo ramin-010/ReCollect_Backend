@@ -2,7 +2,7 @@
 // sessions, topics), the fixed pulses at 09:00, 12:00, 15:00, 18:00 and 21:00 (each only with something new), a
 // "nothing yet" nudge near the time they usually start, up to 6 lines a day; and LeetCode's accepted problems logged
 // as practice. On scripted models and a scripted LeetCode: no real call is made.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/db/prisma';
 import { setAiClientForTests } from '../../src/services/claude/client';
 import { ACTIVITY_SETTLE_MS, activitySince, pulseDue, pulseIfDue, usualStart } from '../../src/services/buddy/pulse';
@@ -24,6 +24,13 @@ afterAll(() => {
     setLeetcodeSourceForTests(null);
 });
 beforeEach(() => fake.reset());
+afterEach(() => vi.useRealTimers());
+
+/** The server's clock at a moment (only Date is faked; real timers again after each test). */
+const serverClockAt = (at: Date) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+};
 
 /** Their clock (Kolkata) on Mon 16 Nov 2026. */
 const at = (hhmm: string, day = '16') => new Date(`2026-11-${day}T${hhmm}:00+05:30`);
@@ -146,6 +153,10 @@ describe('LeetCode', () => {
     it('a username is checked, then the last 30 days come in as practice, each problem once a day, under DSA', async () => {
         const user = await createTestUser();
         const dsa = await createSubjectRow(user.id, 'DSA');
+        // The first import reads the last 30 days from the server's clock, and the pass below runs 21 hours after it:
+        // the server runs at NOW, so the problems of 11-14 and 11-16 stay inside the 30 days on any real day (on the
+        // real clock they fell out from 12-14 and 12-16).
+        serverClockAt(NOW);
         expect((await api(user).put('/api/leetcode', { username: 'nobody' })).status).toBe(400);
         const res = await api(user).put('/api/leetcode', { username: 'coder_1' });
         expect(res.status).toBe(200);
