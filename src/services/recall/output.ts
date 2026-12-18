@@ -5,6 +5,10 @@
 // none): those are in the prompts, and here, where the output is validated with zod and tidied
 // (trimmed, clipped, at most the asked-for number of questions: 5 by default, never over 30; ids
 // q1…qN). Batch results and on-demand calls go through the same functions.
+//
+// QUIZ_TESTS_PLAN stage 5: a multiple-choice question carries four options and the right one's position (`correct`).
+// The server shuffles the options (the right one's position never leans on the model) and keeps them only when the
+// request asked for multiple choice; any other question is a typed one, so a set can never be unanswerable.
 import { z } from 'zod';
 
 export const RECALL_KINDS = ['recall', 'apply', 'explain', 'pattern', 'complexity', 'edge'] as const;
@@ -22,8 +26,11 @@ export const MAX_QUOTE_CHARS = 300;
 const MAX_PROMPT_CHARS = 400;
 const MAX_ANSWER_KEY_WORDS = 80; // the prompt asks for 40; past twice that it is clipped
 const MAX_FEEDBACK_CHARS = 500;
+/** A multiple-choice question has exactly this many options (QUIZ_TESTS_PLAN §4.2). */
+export const CHOICE_OPTIONS = 4;
+const MAX_OPTION_CHARS = 200;
 
-/** A stored question. `answerKey` never goes to the client. */
+/** A stored question. `answerKey` never goes to the client, nor `correct` before the question is answered. */
 export interface RecallQuestion {
     id: string;
     kind: RecallKind;
@@ -32,6 +39,10 @@ export interface RecallQuestion {
     sourceQuote: string;
     /** The open weak spot this question asks about (SYNC_SPINE_SPEC 1.2): a strong answer clears it. */
     weakSpotId?: string;
+    /** QUIZ_TESTS_PLAN §4.2, multiple choice (both or neither): the four options, in the server's shuffled order. */
+    options?: string[];
+    /** The right option's position in `options` (0 to 3). */
+    correct?: number;
 }
 
 // ─── JSON schemas for the API (structured outputs) ─────────────────────
@@ -56,8 +67,14 @@ export const QUESTIONS_SCHEMA: Record<string, unknown> = {
                         type: 'string',
                         description: 'The id of the listed weak spot this question asks about, or an empty string.',
                     },
+                    options: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: 'Multiple choice only: exactly four short answers, one of them correct. An empty list unless the request asks for multiple choice.',
+                    },
+                    correct: { type: 'integer', description: 'Multiple choice only: the position (0 to 3) of the correct answer in options. -1 unless the request asks for multiple choice.' },
                 },
-                required: ['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId'],
+                required: ['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct'],
                 additionalProperties: false,
             },
         },
@@ -111,6 +128,9 @@ const zQuestionsOutput = z.object({
             answerKey: z.string(),
             sourceQuote: z.string(),
             weakSpotId: z.string().optional(),
+            // Lenient: a batch planned before stage 5 answers without them, and odd options make a typed question.
+            options: z.array(z.string()).optional().catch(undefined),
+            correct: z.number().optional().catch(undefined),
         })
     ),
 });
@@ -159,12 +179,49 @@ function clipWords(text: string, max: number): string {
     return words.length <= max ? text : `${words.slice(0, max).join(' ')}…`;
 }
 
+/** A multiple-choice question's options and the right one's position. */
+export interface Choice {
+    options: string[];
+    correct: number;
+}
+
+/**
+ * QUIZ_TESTS_PLAN §4.2: the options of a multiple-choice question, tidied (one line each, clipped), or null: exactly
+ * four, none empty, no two alike (case and spaces aside), and `correct` a whole position among them. Null makes the
+ * question a typed one.
+ */
+export function choiceOf(options: unknown, correct: unknown): Choice | null {
+    if (!Array.isArray(options) || options.length !== CHOICE_OPTIONS) return null;
+    if (typeof correct !== 'number' || !Number.isInteger(correct) || correct < 0 || correct >= CHOICE_OPTIONS) return null;
+    const tidy = options.map((o) => (typeof o === 'string' ? clip(oneLine(o), MAX_OPTION_CHARS) : ''));
+    if (tidy.some((o) => !o) || new Set(tidy.map((o) => o.toLowerCase())).size !== CHOICE_OPTIONS) return null;
+    return { options: tidy, correct };
+}
+
+/** The options in a new order (Fisher-Yates over `random`'s numbers in [0, 1)); `correct` follows the right one. */
+export function shuffleChoice(choice: Choice, random: () => number = Math.random): Choice {
+    const order = choice.options.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.min(Math.floor(random() * (i + 1)), i);
+        [order[i], order[j]] = [order[j]!, order[i]!];
+    }
+    return { options: order.map((i) => choice.options[i]!), correct: order.indexOf(choice.correct) };
+}
+
+export interface ParseQuestionsOptions {
+    /** The request asked for multiple choice (the subject's answers setting): only then are options kept. */
+    choice?: boolean;
+    /** The shuffle's numbers in [0, 1) (a test seeds it); Math.random by default. */
+    random?: () => number;
+}
+
 /**
  * The questions of a question-writing response: trimmed, duplicates and empty ones dropped, at
  * most `max` (the subject's count; MAX_QUESTIONS by default; 1 to QUESTIONS_CEILING whatever is
- * passed), numbered q1…qN. Throws ModelOutputError when nothing usable is left.
+ * passed), numbered q1…qN. With `choice`, a question with four good options is multiple choice,
+ * its options shuffled; every other question is typed. Throws ModelOutputError when nothing usable is left.
  */
-export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS): RecallQuestion[] {
+export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS, opts: ParseQuestionsOptions = {}): RecallQuestion[] {
     const parsed = zQuestionsOutput.safeParse(parseJson(text));
     if (!parsed.success) throw new ModelOutputError(firstIssue(parsed.error));
 
@@ -179,7 +236,16 @@ export function parseQuestionsOutput(text: string, max: number = MAX_QUESTIONS):
         if (seen.has(key)) continue;
         seen.add(key);
         const weakSpotId = q.weakSpotId?.trim();
-        out.push({ id: `q${out.length + 1}`, kind: q.kind, prompt, answerKey, sourceQuote: clip(q.sourceQuote.trim(), MAX_QUOTE_CHARS), ...(weakSpotId ? { weakSpotId } : {}) });
+        const choice = opts.choice ? choiceOf(q.options, q.correct) : null;
+        out.push({
+            id: `q${out.length + 1}`,
+            kind: q.kind,
+            prompt,
+            answerKey,
+            sourceQuote: clip(q.sourceQuote.trim(), MAX_QUOTE_CHARS),
+            ...(weakSpotId ? { weakSpotId } : {}),
+            ...(choice ? shuffleChoice(choice, opts.random) : {}),
+        });
         if (out.length >= limit) break;
     }
     if (out.length === 0) throw new ModelOutputError('No usable questions');
@@ -210,17 +276,20 @@ const zStoredQuestion = z.object({
     answerKey: z.string().catch(''),
     sourceQuote: z.string().catch(''),
     weakSpotId: z.string().optional().catch(undefined),
+    options: z.array(z.string()).optional().catch(undefined),
+    correct: z.number().optional().catch(undefined),
 });
 
-/** RecallSet.questions as written by this module; malformed entries are skipped. */
+/** RecallSet.questions as written by this module; malformed entries are skipped (bad options: a typed question). */
 export function parseStoredQuestions(value: unknown): RecallQuestion[] {
     if (!Array.isArray(value)) return [];
     const out: RecallQuestion[] = [];
     for (const item of value) {
         const q = zStoredQuestion.safeParse(item);
         if (!q.success || !q.data.prompt) continue;
-        const { weakSpotId, ...rest } = q.data;
-        out.push(weakSpotId ? { ...rest, weakSpotId } : rest);
+        const { weakSpotId, options, correct, ...rest } = q.data;
+        const choice = options === undefined && correct === undefined ? null : choiceOf(options, correct);
+        out.push({ ...rest, ...(weakSpotId ? { weakSpotId } : {}), ...(choice ?? {}) });
     }
     return out;
 }

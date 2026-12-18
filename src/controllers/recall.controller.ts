@@ -12,6 +12,7 @@ import { aiMaxCapUsd } from '../config/aiAccess';
 import { ownerEmail } from '../config/owner';
 import { awakeSummary } from '../services/scheduler/awake';
 import { answerRecall, finishRecall, startRecall } from '../services/recall/recall.service';
+import { CHOICE_OPTIONS } from '../services/recall/output';
 
 /** Parse with zod; the first issue becomes a 400 INVALID_INPUT (AiHttpError). Also used by ./aiNotes.controller.ts. */
 export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
@@ -54,10 +55,17 @@ const answerSchema = z
         questionId: z.string().trim().min(1).max(20),
         answer: z.string().max(4000).optional(),
         selfMark: z.enum(['knew', 'didnt']).optional(),
+        // QUIZ_TESTS_PLAN §4.3: a multiple-choice question's chosen option (0 is a choice: compared with undefined).
+        choice: z
+            .number()
+            .int()
+            .min(0)
+            .max(CHOICE_OPTIONS - 1)
+            .optional(),
     })
-    .refine((b) => (b.selfMark ? 1 : 0) + (b.answer?.trim() ? 1 : 0) === 1, { message: 'Send either an answer or a selfMark' });
+    .refine((b) => (b.selfMark ? 1 : 0) + (b.answer?.trim() ? 1 : 0) + (b.choice !== undefined ? 1 : 0) === 1, { message: 'Send one of an answer, a selfMark or a choice' });
 
-/** POST /api/recall/sets/:id/answer { questionId, answer? | selfMark? } → RecallAttempt */
+/** POST /api/recall/sets/:id/answer { questionId, answer? | selfMark? | choice? } → RecallAttempt */
 export const answer = handler(async (req, res) => {
     const body = parse(answerSchema, req.body);
     ok(res, await answerRecall(requireUser(req).id, idParam(req.params.id), body));

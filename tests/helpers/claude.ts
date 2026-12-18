@@ -86,7 +86,10 @@ const QUESTIONS = [
     },
 ];
 
-/** A valid question-writing output with `n` questions: the five above, then numbered ones (a subject's count, QUIZ_TESTS_PLAN). */
+/**
+ * A valid question-writing output with `n` questions: the five above, then numbered ones (a subject's count, QUIZ_TESTS_PLAN).
+ * Typed, as the schema has the model write them: no options and -1 (QUIZ_TESTS_PLAN stage 5).
+ */
 export function sampleQuestions(n = 4) {
     const extra = Array.from({ length: Math.max(n - QUESTIONS.length, 0) }, (_, i) => ({
         kind: 'explain',
@@ -94,7 +97,21 @@ export function sampleQuestions(n = 4) {
         answerKey: 'So the top is always the nearest element that a new, larger one resolves.',
         sourceQuote: 'A monotonic stack keeps its elements in decreasing order.',
     }));
-    return { questions: [...QUESTIONS, ...extra].slice(0, n) };
+    return { questions: [...QUESTIONS, ...extra].slice(0, n).map((q) => ({ ...q, options: [] as string[], correct: -1 })) };
+}
+
+/** The first option of each multiple-choice sample is the right one (the server shuffles them). */
+const CHOICES = [
+    ['Decreasing from bottom to top', 'Increasing from bottom to top', 'The order they were pushed in', 'Sorted by index'],
+    ['A monotonic stack of indices', 'Two pointers from both ends', 'A min-heap of values', 'Binary search on the answer'],
+    ['Each element is pushed and popped at most once', 'The inner loop runs at most log n times', 'The stack never holds more than two items', 'The input is sorted first'],
+    ['-1', '0', 'Their own index', 'The last element of the array'],
+    ['A decreasing stack of indices, popped by a warmer day', 'Sort the temperatures and scan', 'A queue of the last seven days', 'Compare each day with every later day'],
+];
+
+/** A multiple-choice output (QUIZ_TESTS_PLAN stage 5): the samples with four options each, the right one written first. */
+export function sampleChoiceQuestions(n = 4) {
+    return { questions: sampleQuestions(n).questions.map((q, i) => ({ ...q, options: CHOICES[i % CHOICES.length]!, correct: 0 })) };
 }
 
 export const gradeOutput = (grade: 'strong' | 'partial' | 'weak', feedback = '', quote = '') => ({ grade, feedback, quote });

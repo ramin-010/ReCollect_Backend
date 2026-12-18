@@ -1,6 +1,8 @@
 // Reading Claude's structured output for Recall (src/services/recall/output.ts). No database.
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
+    CHOICE_OPTIONS,
     GRADE_SCHEMA,
     MAX_QUESTIONS,
     MAX_QUOTE_CHARS,
@@ -9,12 +11,14 @@ import {
     QUESTIONS_SCHEMA,
     RECALL_GRADES,
     RECALL_KINDS,
+    choiceOf,
     clip,
     messageText,
     parseGradeOutput,
     parseQuestionsOutput,
     parseStoredQuestions,
     responseText,
+    shuffleChoice,
 } from '../../../src/services/recall/output';
 
 const q = (over: Record<string, unknown> = {}) => ({
@@ -42,8 +46,20 @@ describe('the JSON schemas sent as output_config.format', () => {
         expect((QUESTIONS_SCHEMA as any).additionalProperties).toBe(false);
         expect((QUESTIONS_SCHEMA as any).required).toEqual(['questions']);
         expect(items.additionalProperties).toBe(false);
-        expect(items.required).toEqual(['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId']);
+        expect(items.required).toEqual(['kind', 'prompt', 'answerKey', 'sourceQuote', 'weakSpotId', 'options', 'correct']);
         expect(items.properties.kind.enum).toEqual([...RECALL_KINDS]);
+    });
+
+    // QUIZ_TESTS_PLAN stage 5: the two multiple-choice fields are the only change (the hash is the schema before them).
+    it('questions: options (strings) and correct (an integer) added, and nothing else changed', () => {
+        const items = (QUESTIONS_SCHEMA as any).properties.questions.items;
+        expect(items.properties.options).toMatchObject({ type: 'array', items: { type: 'string' } });
+        expect(items.properties.correct).toMatchObject({ type: 'integer' });
+        const before = structuredClone(QUESTIONS_SCHEMA) as any;
+        delete before.properties.questions.items.properties.options;
+        delete before.properties.questions.items.properties.correct;
+        before.properties.questions.items.required = before.properties.questions.items.required.filter((k: string) => k !== 'options' && k !== 'correct');
+        expect(createHash('sha256').update(JSON.stringify(before)).digest('hex')).toBe('88d9f650f78611a8289f39e357be9e6dbef3c589ee063034f5d59deb126b973e');
     });
 
     it('grade: strong | partial | weak, feedback and quote, closed', () => {
@@ -119,6 +135,91 @@ describe('parseQuestionsOutput', () => {
         expect(thrown(() => parseQuestionsOutput(JSON.stringify({ items: [] }))).message).toMatch(/questions/);
         expect(thrown(() => parseQuestionsOutput(out([]))).message).toMatch(/No usable questions/);
         expect(thrown(() => parseQuestionsOutput(out([q({ prompt: '' })]))).reason).toBe('invalid');
+    });
+});
+
+// QUIZ_TESTS_PLAN §4.2, stage 5: four distinct options are kept and shuffled by the server, `correct` following the
+// right one; any other question is a typed one. The shuffle is seeded here.
+describe('multiple choice in parseQuestionsOutput', () => {
+    const OPTIONS = ['Decreasing order', 'Increasing order', 'Insertion order', 'Sorted by index'];
+    /** The same number every time (0 → each step swaps with the front; 0.99 → nothing moves). */
+    const always = (x: number) => () => x;
+    /** A small seeded generator (an LCG) for many different orders. */
+    const seeded = (seed: number) => () => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+    };
+    const mc = (over: Record<string, unknown> = {}) => q({ options: OPTIONS, correct: 0, ...over });
+
+    it('four distinct options: kept, shuffled, and correct follows the right one', () => {
+        // Fisher-Yates with 0 every time: [B, C, D, A]; the right one (A) moves to 3.
+        const [first] = parseQuestionsOutput(out([mc()]), 5, { choice: true, random: always(0) });
+        expect(first).toMatchObject({ id: 'q1', options: ['Increasing order', 'Insertion order', 'Sorted by index', 'Decreasing order'], correct: 3 });
+        expect(first!.answerKey).toBe(q().answerKey); // still written: a typed answer from an old app is graded against it
+        // The model's correct was 2 ("Insertion order"): it is still the right one after the same shuffle.
+        const [second] = parseQuestionsOutput(out([mc({ correct: 2 })]), 5, { choice: true, random: always(0) });
+        expect(second).toMatchObject({ options: ['Increasing order', 'Insertion order', 'Sorted by index', 'Decreasing order'], correct: 1 });
+        // 0.99 every time leaves the order as written.
+        expect(parseQuestionsOutput(out([mc({ correct: 1 })]), 5, { choice: true, random: always(0.99) })[0]).toMatchObject({ options: OPTIONS, correct: 1 });
+    });
+
+    it('any seed: the options are the same four, and the option at correct is the right one', () => {
+        const positions = new Set<number>();
+        for (let s = 1; s <= 40; s++) {
+            const [x] = parseQuestionsOutput(out([mc({ correct: 1 })]), 5, { choice: true, random: seeded(s) });
+            expect([...x!.options!].sort()).toEqual([...OPTIONS].sort());
+            expect(x!.options![x!.correct!]).toBe('Increasing order');
+            positions.add(x!.correct!);
+        }
+        expect(positions.size).toBe(CHOICE_OPTIONS); // the right answer lands in every position across seeds
+        expect(shuffleChoice({ options: OPTIONS, correct: 0 }, seeded(7)).options).toHaveLength(4);
+    });
+
+    it('anything else is a typed question (kept, without options): three or five options, alike or empty ones, a bad index', () => {
+        const typed = [
+            mc({ options: OPTIONS.slice(0, 3) }),
+            mc({ options: [...OPTIONS, 'Random order'] }),
+            mc({ options: ['Decreasing order', ' decreasing   ORDER ', 'Insertion order', 'Sorted by index'] }),
+            mc({ options: ['Decreasing order', '   ', 'Insertion order', 'Sorted by index'] }),
+            mc({ correct: -1 }),
+            mc({ correct: 4 }),
+            mc({ correct: 1.5 }),
+            mc({ correct: '2' }),
+            mc({ options: 'A, B, C, D' }),
+            q({ options: [], correct: -1 }), // what the schema has the model write for a typed question
+            q(), // a batch planned before stage 5: no fields at all
+        ].map((x, i) => ({ ...x, prompt: `Question ${i + 1}?` }));
+        const parsed = parseQuestionsOutput(out(typed), 30, { choice: true, random: always(0) });
+        expect(parsed).toHaveLength(typed.length);
+        for (const x of parsed) {
+            expect(x.options).toBeUndefined();
+            expect(x.correct).toBeUndefined();
+        }
+    });
+
+    it('only when the request asked for multiple choice: otherwise the options are dropped', () => {
+        expect(parseQuestionsOutput(out([mc()]))[0]).toEqual({ id: 'q1', kind: 'recall', prompt: q().prompt, answerKey: q().answerKey, sourceQuote: q().sourceQuote });
+        expect(parseQuestionsOutput(out([mc()]), 5, { choice: false })[0]!.options).toBeUndefined();
+    });
+
+    it('options are tidied: one line each, clipped; alike after tidying is not four', () => {
+        expect(choiceOf(['  Decreasing\n order ', 'B', 'C', 'D'], 0)).toEqual({ options: ['Decreasing order', 'B', 'C', 'D'], correct: 0 });
+        const long = 'word '.repeat(60).trim();
+        expect(choiceOf([long, 'B', 'C', 'D'], 3)!.options[0]!.length).toBeLessThanOrEqual(200);
+        expect(choiceOf([`${long} one`, `${long} two`, 'C', 'D'], 0)).toBeNull(); // the same once clipped
+        expect(choiceOf(['A', 'B', 'C', 7], 0)).toBeNull();
+    });
+
+    it('parseStoredQuestions keeps a stored pair and reads a broken one as typed', () => {
+        const stored = [
+            { id: 'q1', kind: 'recall', prompt: 'P1', answerKey: 'K1', sourceQuote: 'S1', options: OPTIONS, correct: 2 },
+            { id: 'q2', kind: 'recall', prompt: 'P2', answerKey: 'K2', sourceQuote: 'S2', options: OPTIONS.slice(0, 3), correct: 2 },
+            { id: 'q3', kind: 'recall', prompt: 'P3', answerKey: 'K3', sourceQuote: 'S3', options: OPTIONS },
+        ];
+        const read = parseStoredQuestions(stored);
+        expect(read[0]).toEqual({ id: 'q1', kind: 'recall', prompt: 'P1', answerKey: 'K1', sourceQuote: 'S1', options: OPTIONS, correct: 2 });
+        expect(read[1]).toEqual({ id: 'q2', kind: 'recall', prompt: 'P2', answerKey: 'K2', sourceQuote: 'S2' });
+        expect(read[2]).toEqual({ id: 'q3', kind: 'recall', prompt: 'P3', answerKey: 'K3', sourceQuote: 'S3' });
     });
 });
 

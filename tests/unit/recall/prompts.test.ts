@@ -1,6 +1,8 @@
 // Recall's prompts and requests (src/services/recall/prompts.ts). No database, no network.
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+    CHOICE_LINE,
     FALLBACK_BETA,
     GRADE_MAX_TOKENS,
     GRADE_SYSTEM_PROMPT,
@@ -192,7 +194,7 @@ describe('the quiz settings in the question request', () => {
         expect(questionsTask(2, [])).toBe(BEFORE_SIMPLE);
         expect(questionsTask(4, earlier, spots)).toBe(BEFORE_FULL);
         expect(questionsTask(2, [], [], 4, reviewQuestionOptions(effectiveSettings(null)))).toBe(BEFORE_SIMPLE);
-        expect(questionsTask(4, earlier, spots, 4, reviewQuestionOptions({ ...QUIZ_DEFAULTS, examCount: 25, passMark: 90, answers: 'choice' }))).toBe(BEFORE_FULL);
+        expect(questionsTask(4, earlier, spots, 4, reviewQuestionOptions({ ...QUIZ_DEFAULTS, examCount: 25, passMark: 90 }))).toBe(BEFORE_FULL);
         const plain = questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [] });
         expect(questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [], options: reviewQuestionOptions(QUIZ_DEFAULTS) })).toEqual(plain);
     });
@@ -241,6 +243,37 @@ describe('the quiz settings in the question request', () => {
     it('a review quiz asks only for what differs from the defaults', () => {
         expect(reviewQuestionOptions(QUIZ_DEFAULTS)).toEqual({});
         expect(reviewQuestionOptions({ ...QUIZ_DEFAULTS, count: 8, difficulty: 'hard', focus: 'concepts', examCount: 30, passMark: 80 })).toEqual({ count: 8, difficulty: 'hard', focus: 'concepts' });
+        expect(reviewQuestionOptions({ ...QUIZ_DEFAULTS, answers: 'choice' })).toEqual({ answers: 'choice' });
+    });
+
+    // Stage 5: multiple choice adds exactly its line, just before the last one, in a review and in a test.
+    it('multiple choice: exactly its line before the last one; typed adds nothing', () => {
+        expect(CHOICE_LINE).toBe(
+            'Answer format: multiple choice. For each question write options: exactly four short answers in the same style and length, one correct and three mistakes a learner really makes; never "all of the above" or "none of the above". Put the correct one\'s position (0 to 3) in correct.'
+        );
+        const base = lines(BEFORE_SIMPLE);
+        expect(lines(questionsTask(2, [], [], 4, reviewQuestionOptions({ ...QUIZ_DEFAULTS, answers: 'choice' })))).toEqual([...base.slice(0, -1), CHOICE_LINE, base[base.length - 1]]);
+        const all = lines(questionsTask(2, [], [], 4, { count: 8, difficulty: 'hard', focus: 'applied', answers: 'choice' }));
+        expect(all.slice(-4)).toEqual(['Difficulty: hard.', expect.stringMatching(/^Kind of question: applied\./), CHOICE_LINE, 'Write exactly 8 questions.']);
+        const test = testQuestionOptions({ ...QUIZ_DEFAULTS, answers: 'choice' });
+        expect(test).toEqual({ sitting: 'test', count: 5, difficulty: 'medium', answers: 'choice' });
+        expect(lines(questionsTask(0, [], [], 4, test)).slice(-3)).toEqual(['Difficulty: medium.', CHOICE_LINE, 'Write exactly 5 questions.']);
+        expect(questionsTask(2, [], [], 4, reviewQuestionOptions(QUIZ_DEFAULTS))).not.toContain('Answer format');
+    });
+
+    // Stage 5: the system prompt gains one line for the two new fields; without it, it is the prompt of before (its
+    // sha256 was taken from the code before the change), so a default review quiz's request is unchanged apart from it.
+    it('the system prompt: one planned line for options and correct, and otherwise the prompt of before', () => {
+        const added =
+            "\n- options and correct: when the request asks for multiple choice, the four options it describes and the correct one's position in them (0 to 3); otherwise an empty list and -1. Write answerKey and sourceQuote either way.";
+        expect(QUESTIONS_SYSTEM_PROMPT.split(added)).toHaveLength(2);
+        const before = QUESTIONS_SYSTEM_PROMPT.replace(added, '');
+        expect(before).toHaveLength(3849);
+        expect(createHash('sha256').update(before).digest('hex')).toBe('6229505cc15e3f871276d9e39dcde00df5d82a175ccd72d5dcb96b1460d72c6d');
+        // A default review quiz: the system prompt above, and the task byte for byte as before.
+        const params = questionsRequest({ model: 'm', material: doc, cycleNumber: 2, earlier: [], options: reviewQuestionOptions(QUIZ_DEFAULTS) });
+        expect((params.system as Array<{ text: string }>)[0]!.text).toBe(QUESTIONS_SYSTEM_PROMPT);
+        expect(contentOf(params)[1]!.text).toBe(BEFORE_SIMPLE);
     });
 
     it('the system prompt asks for the requested number (3 to 5 without one) and explains difficulty and kind', () => {

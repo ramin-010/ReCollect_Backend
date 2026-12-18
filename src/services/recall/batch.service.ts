@@ -176,8 +176,11 @@ interface ReadLine {
     error: string | null;
 }
 
-/** A result line → its questions, at most `max` (the count of the settings its pending row was planned with). */
-function readLine(line: BatchResultLine, max: number): ReadLine {
+/**
+ * A result line → its questions, at most `max` (the count of the settings its pending row was planned with), multiple
+ * choice when those settings asked for it.
+ */
+function readLine(line: BatchResultLine, max: number, choice: boolean): ReadLine {
     const revisionId = line.custom_id;
     if (line.result.type !== 'succeeded') {
         const detail = line.result.type === 'errored' ? `: ${line.result.error.error.type}` : '';
@@ -185,7 +188,7 @@ function readLine(line: BatchResultLine, max: number): ReadLine {
     }
     const message = line.result.message;
     try {
-        return { revisionId, message, questions: questionsFromMessage(message, max), error: null };
+        return { revisionId, message, questions: questionsFromMessage(message, max, choice), error: null };
     } catch (err) {
         return { revisionId, message, questions: null, error: err instanceof ModelOutputError ? err.message : String(err) };
     }
@@ -197,10 +200,13 @@ function readLine(line: BatchResultLine, max: number): ReadLine {
  */
 export async function storeBatchResults(batchId: string, lines: readonly BatchResultLine[], now: Date = new Date()): Promise<{ ready: number; failed: number }> {
     // QUIZ_TESTS_PLAN §4.3: each pending row keeps the settings its request was built with (null: planned before the
-    // settings, so the defaults); its count is the most questions kept.
+    // settings, so the defaults); its count is the most questions kept, and its answers say whether options are kept.
     const pending = await prisma.recallSet.findMany({ where: { batchId, status: 'pending' }, select: { revisionId: true, settings: true } });
-    const maxOf = new Map(pending.map((s) => [s.revisionId, effectiveSettings(s.settings).count]));
-    const read = lines.map((line) => readLine(line, maxOf.get(line.custom_id) ?? MAX_QUESTIONS));
+    const settingsOf = new Map(pending.map((s) => [s.revisionId, effectiveSettings(s.settings)]));
+    const read = lines.map((line) => {
+        const settings = settingsOf.get(line.custom_id);
+        return readLine(line, settings?.count ?? MAX_QUESTIONS, settings?.answers === 'choice');
+    });
     return prisma.$transaction(
         async (tx) => {
             await tx.$queryRaw`SELECT "id" FROM "AiBatch" WHERE "id" = ${batchId} FOR UPDATE`;

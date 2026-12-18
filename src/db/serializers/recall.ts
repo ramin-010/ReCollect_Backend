@@ -1,7 +1,8 @@
 // Recall mode JSON (recollect/lib/api/recallApi.ts): RecallSet and RecallAttempt rows → the API.
-// A question's answerKey never leaves the server; its sourceQuote only as a self-mark's quote.
+// A question's answerKey never leaves the server; its sourceQuote only as a self-mark's quote. A multiple-choice
+// question's options go out with it; the right one's position (`correct`) only with an answer to it.
 import type { RecallAttempt, RecallGrade, RecallSet } from '@prisma/client';
-import { parseStoredQuestions, type RecallKind } from '../../services/recall/output';
+import { parseStoredQuestions, type RecallKind, type RecallQuestion } from '../../services/recall/output';
 
 export interface RecallAttemptJson {
     questionId: string;
@@ -9,6 +10,10 @@ export interface RecallAttemptJson {
     feedback: string;
     quote: string | null;
     selfMarked: boolean;
+    /** QUIZ_TESTS_PLAN §4.3, an answered multiple-choice question only: the right option's position (0 to 3). */
+    correct?: number;
+    /** The option chosen (null: "Didn't know", or a typed answer that is none of them). */
+    choice?: number | null;
 }
 
 export interface RecallSetJson {
@@ -18,11 +23,14 @@ export interface RecallSetJson {
     docId: string | null;
     docTitle: string;
     cycleNumber: number;
-    questions: Array<{ id: string; kind: RecallKind; prompt: string }>;
+    /** `options`: a multiple-choice question's four answers (QUIZ_TESTS_PLAN stage 5); absent on a typed one. */
+    questions: Array<{ id: string; kind: RecallKind; prompt: string; options?: string[] }>;
     attempts: RecallAttemptJson[];
     finishedAt: Date | null;
     /** QUIZ_TESTS_PLAN §4.3: a review, a test or an exam (the wire format only grows: an old app reads a review). */
     kind: 'review' | 'test' | 'exam';
+    /** Typed, or multiple choice when any of its questions has options (a question can always fall back to typed). */
+    answers: 'typed' | 'choice';
     /** When an answer's grade shows: after each (a review, a test) or at the end (an exam, Q6). */
     feedback: 'each' | 'end';
     /** A test's or an exam's pass mark, kept from its start; null for a review. */
@@ -31,17 +39,24 @@ export interface RecallSetJson {
     subject: { _id: string; name: string } | null;
 }
 
-export function serializeRecallAttempt(a: Pick<RecallAttempt, 'questionId' | 'grade' | 'feedback' | 'quote' | 'selfMark'>): RecallAttemptJson {
-    return { questionId: a.questionId, grade: a.grade, feedback: a.feedback, quote: a.quote || null, selfMarked: a.selfMark !== null };
+export function serializeRecallAttempt(
+    a: Pick<RecallAttempt, 'questionId' | 'grade' | 'feedback' | 'quote' | 'selfMark' | 'answer'>,
+    question?: RecallQuestion
+): RecallAttemptJson {
+    const json: RecallAttemptJson = { questionId: a.questionId, grade: a.grade, feedback: a.feedback, quote: a.quote || null, selfMarked: a.selfMark !== null };
+    if (!question?.options || question.correct === undefined) return json;
+    const chosen = a.selfMark === null && a.answer !== null ? question.options.indexOf(a.answer) : -1;
+    return { ...json, correct: question.correct, choice: chosen >= 0 ? chosen : null };
 }
 
 export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] }, docTitle: string, subject: { _id: string; name: string } | null = null): RecallSetJson {
     const questions = parseStoredQuestions(set.questions);
+    const byId = new Map(questions.map((q) => [q.id, q]));
     const order = new Map(questions.map((q, i) => [q.id, i]));
     const attempts = set.attempts
         .filter((a) => order.has(a.questionId))
         .sort((a, b) => (order.get(a.questionId) ?? 0) - (order.get(b.questionId) ?? 0))
-        .map(serializeRecallAttempt);
+        .map((a) => serializeRecallAttempt(a, byId.get(a.questionId)));
     return {
         id: set.id,
         // QUIZ_TESTS_PLAN Q12: still a string on the wire; a review always has its revision.
@@ -49,10 +64,11 @@ export function serializeRecallSet(set: RecallSet & { attempts: RecallAttempt[] 
         docId: set.docId,
         docTitle,
         cycleNumber: set.cycleNumber,
-        questions: questions.map(({ id, kind, prompt }) => ({ id, kind, prompt })),
+        questions: questions.map(({ id, kind, prompt, options }) => (options ? { id, kind, prompt, options } : { id, kind, prompt })),
         attempts,
         finishedAt: set.finishedAt,
         kind: set.kind,
+        answers: questions.some((q) => q.options) ? 'choice' : 'typed',
         feedback: set.kind === 'exam' ? 'end' : 'each',
         passMark: set.kind === 'review' ? null : set.passMark,
         subject,

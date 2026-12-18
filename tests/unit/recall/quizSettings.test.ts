@@ -75,9 +75,10 @@ describe('mergeQuizSettings (what Subject.quizSettings becomes)', () => {
 });
 
 describe('sameReviewQuiz (a ready set written before the settings changed)', () => {
-    it('only the number, the difficulty and the kind of question count', () => {
+    it('only the number, the difficulty, the kind of question and the answers count', () => {
         const base = effectiveSettings(null);
-        expect(sameReviewQuiz(base, { ...base, examCount: 30, passMark: 90, answers: 'choice' })).toBe(true);
+        expect(sameReviewQuiz(base, { ...base, examCount: 30, passMark: 90 })).toBe(true);
+        expect(sameReviewQuiz(base, { ...base, answers: 'choice' })).toBe(false); // stage 5: typed or multiple choice shapes the questions
         expect(sameReviewQuiz(base, { ...base, count: 8 })).toBe(false);
         expect(sameReviewQuiz(base, { ...base, difficulty: 'hard' })).toBe(false);
         expect(sameReviewQuiz(base, { ...base, focus: 'applied' })).toBe(false);

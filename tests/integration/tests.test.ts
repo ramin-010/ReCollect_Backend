@@ -11,10 +11,11 @@ import { addDays, today as todayIn } from '../../src/services/learning';
 import { docJsonToYjsState } from '../../src/services/docs/docContent';
 import { markdownToDocJson } from '../../src/services/docs/markdown/docMarkdown';
 import { setAiClientForTests } from '../../src/services/claude/client';
-import { QUESTIONS_SYSTEM_PROMPT } from '../../src/services/recall/prompts';
+import { CHOICE_LINE, QUESTIONS_SYSTEM_PROMPT } from '../../src/services/recall/prompts';
+import { parseStoredQuestions } from '../../src/services/recall/output';
 import { api, createChainRows, createLearner, createSubjectRow } from '../helpers/learning';
 import { asAgent, createTestToken } from '../helpers/agent';
-import { FakeClaude, fakeMessage, gradeOutput, sampleQuestions } from '../helpers/claude';
+import { FakeClaude, fakeMessage, gradeOutput, sampleChoiceQuestions, sampleQuestions } from '../helpers/claude';
 
 const IST = 'Asia/Kolkata';
 const NOTES = `## Idea
@@ -254,5 +255,94 @@ describe('answering and finishing a test', () => {
         await answer(user, pageSet.id, { questionId: 'q3', selfMark: 'didnt' });
         expect(await prisma.weakSpot.findMany({ where: { userId: user.id }, select: { topicId: true } })).toEqual([{ topicId: topic.id }]);
         expect((await finish(user, pageSet.id)).body.data).toMatchObject({ scorePct: 0, passed: false, review: null });
+    });
+});
+
+// QUIZ_TESTS_PLAN stage 5: multiple choice. A chosen option is graded by code with no model call; the right option's
+// position never leaves the server before its question is answered.
+describe('multiple choice', () => {
+    const storedQuestions = async (setId: string) => parseStoredQuestions((await prisma.recallSet.findUniqueOrThrow({ where: { id: setId } })).questions);
+
+    it('the start JSON has the options and never correct; a right and a wrong choice make no model call and grade strong / weak', async () => {
+        const { user, doc, topic } = await lesson({ quiz: { answers: 'choice' } });
+        fake.push(fakeMessage(sampleChoiceQuestions(5)));
+        const set = (await startTest(user, { docId: doc.id })).body.data;
+        expect(userText(0)[1]!.split('\n').slice(-3)).toEqual(['Difficulty: medium.', CHOICE_LINE, 'Write exactly 5 questions.']);
+        expect(set.answers).toBe('choice');
+        expect(set.questions).toHaveLength(5);
+        for (const q of set.questions) expect(q.options).toHaveLength(4);
+        expect(JSON.stringify(set)).not.toContain('correct');
+        expect(JSON.stringify(set)).not.toContain('answerKey');
+
+        // Stored in the server's shuffled order; the stored position is still the right option (the sample's first).
+        const stored = await storedQuestions(set.id);
+        expect(set.questions.map((q: { options: string[] }) => q.options)).toEqual(stored.map((q) => q.options));
+        stored.forEach((q, i) => expect(q.options![q.correct!]).toBe(sampleChoiceQuestions(5).questions[i]!.options[0]));
+
+        const right = stored[0]!.correct!;
+        const strong = await answer(user, set.id, { questionId: 'q1', choice: right });
+        expect(strong.status).toBe(200);
+        expect(strong.body.data).toEqual({ questionId: 'q1', grade: 'strong', feedback: '', quote: stored[0]!.sourceQuote, selfMarked: false, correct: right, choice: right });
+        const wrong = (stored[1]!.correct! + 1) % 4;
+        const weak = await answer(user, set.id, { questionId: 'q2', choice: wrong });
+        expect(weak.body.data).toMatchObject({ grade: 'weak', selfMarked: false, correct: stored[1]!.correct, choice: wrong, quote: stored[1]!.sourceQuote });
+        expect(weak.body.data.feedback).toBe(`You chose "${stored[1]!.options![wrong]}"; the answer is "${stored[1]!.options![stored[1]!.correct!]}".`);
+        // No model call, no grading cost.
+        expect(fake.calls).toHaveLength(1);
+        expect(await prisma.aiUsage.count({ where: { userId: user.id, feature: 'recall_grade' } })).toBe(0);
+        // Each attempt keeps the option's text; the weak one opened a weak spot on the lesson.
+        expect(await prisma.recallAttempt.findMany({ where: { setId: set.id }, orderBy: { questionId: 'asc' }, select: { questionId: true, answer: true, grade: true, selfMark: true } })).toEqual([
+            { questionId: 'q1', answer: stored[0]!.options![right], grade: 'strong', selfMark: null },
+            { questionId: 'q2', answer: stored[1]!.options![wrong], grade: 'weak', selfMark: null },
+        ]);
+        expect(await prisma.weakSpot.findMany({ where: { userId: user.id }, select: { topicId: true } })).toEqual([{ topicId: topic.id }]);
+
+        // 0 is a choice like any other (not a missing one).
+        const zero = await answer(user, set.id, { questionId: 'q3', choice: 0 });
+        expect(zero.status).toBe(200);
+        expect(zero.body.data).toMatchObject({ grade: stored[2]!.correct === 0 ? 'strong' : 'weak', choice: 0 });
+        // "Didn't know" is weak and says which one was right.
+        expect((await answer(user, set.id, { questionId: 'q4', selfMark: 'didnt' })).body.data).toMatchObject({ grade: 'weak', selfMarked: true, correct: stored[3]!.correct, choice: null });
+
+        // Resumed: an answered question's attempt names the right and the chosen option; the open one still has no correct.
+        const again = (await startTest(user, { docId: doc.id })).body.data;
+        expect(again.attempts[0]).toMatchObject({ questionId: 'q1', correct: right, choice: right });
+        expect(JSON.stringify(again.questions)).not.toContain('correct');
+        expect(fake.calls).toHaveLength(1);
+
+        // Finish: the percent by code (q5 unanswered is weak).
+        const strongs = 1 + (stored[2]!.correct === 0 ? 1 : 0);
+        expect((await finish(user, set.id)).body.data).toMatchObject({ counts: { strong: strongs, partial: 0, weak: 5 - strongs }, scorePct: strongs * 20, passed: false });
+    });
+
+    it('a question with three options is typed: a choice for it is 400; bad choices are 400; a typed answer on a choice question is still graded', async () => {
+        const { user, doc } = await lesson({ quiz: { answers: 'choice' } });
+        const output = sampleChoiceQuestions(3);
+        output.questions[1] = { ...output.questions[1]!, options: output.questions[1]!.options.slice(0, 3) };
+        fake.push(fakeMessage(output));
+        const set = (await startTest(user, { docId: doc.id })).body.data;
+        expect(set.questions.map((q: { options?: string[] }) => !!q.options)).toEqual([true, false, true]);
+        const typed = await answer(user, set.id, { questionId: 'q2', choice: 1 });
+        expect(typed.status).toBe(400);
+        expect(typed.body.code).toBe('NOT_MULTIPLE_CHOICE');
+        for (const bad of [{ choice: 4 }, { choice: -1 }, { choice: 1.5 }, { choice: '1' }, { choice: 1, selfMark: 'didnt' }, { choice: 0, answer: 'x' }]) {
+            expect((await answer(user, set.id, { questionId: 'q1', ...bad })).status, JSON.stringify(bad)).toBe(400);
+        }
+        // An app that knows no options sends a typed answer: the AI grades it as before (Q12).
+        fake.push(fakeMessage(gradeOutput('strong')));
+        const old = await answer(user, set.id, { questionId: 'q1', answer: 'Decreasing from bottom to top' });
+        expect(old.body.data).toMatchObject({ grade: 'strong', selfMarked: false, correct: expect.any(Number) });
+        expect(fake.calls).toHaveLength(2);
+        expect(await prisma.recallAttempt.count({ where: { setId: set.id } })).toBe(1);
+    });
+
+    it('typed settings: options the model sends anyway are dropped, and the request asks for none', async () => {
+        const { user, doc } = await lesson();
+        fake.push(fakeMessage(sampleChoiceQuestions(5)));
+        const set = (await startTest(user, { docId: doc.id })).body.data;
+        expect(set.answers).toBe('typed');
+        expect(set.questions.every((q: { options?: string[] }) => q.options === undefined)).toBe(true);
+        expect(userText(0)[1]).not.toContain('Answer format');
+        expect((await storedQuestions(set.id)).every((q) => q.options === undefined && q.correct === undefined)).toBe(true);
     });
 });

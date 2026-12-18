@@ -12,12 +12,13 @@ import { addDays, today as todayIn } from '../../src/services/learning';
 import { docJsonToYjsState } from '../../src/services/docs/docContent';
 import { markdownToDocJson } from '../../src/services/docs/markdown/docMarkdown';
 import { setAiClientForTests } from '../../src/services/claude/client';
-import { FALLBACK_BETA } from '../../src/services/recall/prompts';
+import { CHOICE_LINE, FALLBACK_BETA } from '../../src/services/recall/prompts';
+import { parseStoredQuestions } from '../../src/services/recall/output';
 import { pollRecallBatches, submitNightlyRecallBatch } from '../../src/services/recall/batch.service';
 import { setActiveScheduler } from '../../src/services/scheduler/scheduler';
 import { api, createChainRows, createLearner, createSubjectRow, d } from '../helpers/learning';
 import { asAgent, createTestToken } from '../helpers/agent';
-import { DEFAULT_COST_USD, FakeClaude, erroredLine, fakeMessage, gradeOutput, sampleQuestions, succeededLine } from '../helpers/claude';
+import { DEFAULT_COST_USD, FakeClaude, erroredLine, fakeMessage, gradeOutput, sampleChoiceQuestions, sampleQuestions, succeededLine } from '../helpers/claude';
 
 const IST = 'Asia/Kolkata';
 const NOTES = `## Idea
@@ -272,6 +273,31 @@ describe("the subject's quiz settings", () => {
         const kept = (await start(user, rev.id)).body.data;
         expect(kept.questions).toHaveLength(6);
         expect(kept.attempts).toHaveLength(1);
+        expect(fake.calls).toHaveLength(2);
+    });
+
+    // Stage 5: a typed set nobody answered is written again as multiple choice; a choice is graded by code.
+    it('multiple choice in a review: the typed set is rewritten, the request says it, options go out (never correct), a choice needs no call', async () => {
+        const { user, rev, topic } = await dueTopic();
+        const typed = (await start(user, rev.id)).body.data;
+        expect(typed.answers).toBe('typed');
+        await setSettings(user, topic.subjectId, { answers: 'choice' });
+        fake.push(fakeMessage(sampleChoiceQuestions(4)));
+        const set = (await start(user, rev.id)).body.data;
+        expect(set.id).toBe(typed.id);
+        expect(fake.calls).toHaveLength(2);
+        expect(taskOf(fake.calls[1]!).split('\n').slice(-2)).toEqual([CHOICE_LINE, 'Write the questions.']);
+        expect(set).toMatchObject({ kind: 'review', answers: 'choice' });
+        expect(set.questions.every((q: { options?: string[] }) => q.options?.length === 4)).toBe(true);
+        expect(JSON.stringify(set)).not.toContain('correct');
+
+        const stored = parseStoredQuestions((await prisma.recallSet.findUniqueOrThrow({ where: { id: set.id } })).questions);
+        const res = await api(user).post(`/api/recall/sets/${set.id}/answer`, { questionId: 'q1', choice: stored[0]!.correct });
+        expect(res.body.data).toMatchObject({ grade: 'strong', correct: stored[0]!.correct, choice: stored[0]!.correct });
+        expect(fake.calls).toHaveLength(2);
+        // Started: kept as it is when the subject goes back to typed.
+        await setSettings(user, topic.subjectId, { answers: 'typed' });
+        expect((await start(user, rev.id)).body.data.answers).toBe('choice');
         expect(fake.calls).toHaveLength(2);
     });
 
@@ -658,6 +684,25 @@ describe('the nightly Message Batch', () => {
         // The same settings at start: the set opens without a model call.
         expect((await start(a.user, a.rev.id)).body.data.questions).toHaveLength(8);
         expect(fake.calls).toHaveLength(0);
+    });
+
+    // Stage 5: the poller keeps the options only when the pending row's settings asked for multiple choice.
+    it('multiple choice: the planned request says it and the stored set has options; a typed row drops them', async () => {
+        const a = await dueTopic({ seenToday: true, title: 'Choice' });
+        const b = await dueTopic({ user: a.user, title: 'Typed' });
+        await prisma.subject.update({ where: { id: a.topic.subjectId }, data: { quizSettings: { answers: 'choice' } } });
+        const submitted = await submitNightlyRecallBatch();
+        expect(submitted.requests).toBe(2);
+        const reqOf = (id: string) => fake.batches.get(submitted.batchId!)!.requests.find((r) => r.custom_id === id)!;
+        const taskText = (id: string) => (reqOf(id).params.messages[0]!.content as Array<{ text: string }>)[1]!.text;
+        expect(taskText(a.rev.id).split('\n').slice(-2)).toEqual([CHOICE_LINE, 'Write the questions.']);
+        expect(taskText(b.rev.id)).not.toContain('Answer format');
+
+        fake.endBatch(submitted.batchId!, [succeededLine(a.rev.id, fakeMessage(sampleChoiceQuestions(4))), succeededLine(b.rev.id, fakeMessage(sampleChoiceQuestions(4)))]);
+        expect(await pollRecallBatches()).toEqual({ open: 1, stored: 1 });
+        const questionsOf = async (revisionId: string) => parseStoredQuestions((await prisma.recallSet.findFirstOrThrow({ where: { revisionId } })).questions);
+        expect((await questionsOf(a.rev.id)).every((q) => q.options?.length === 4 && typeof q.correct === 'number')).toBe(true);
+        expect((await questionsOf(b.rev.id)).every((q) => q.options === undefined)).toBe(true);
     });
 
     it('a review started before its batch ends is written on demand; the batch result is billed but not stored', async () => {

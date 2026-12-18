@@ -2,7 +2,7 @@
 // notes, and a result that moves the schedule through the existing revision services.
 //
 //   startRecall    the revision's ready set (pre-written by the nightly batch), else written now
-//   answerRecall   "Knew it" / "Didn't know" (no model call) or a typed answer graded by Claude
+//   answerRecall   "Knew it" / "Didn't know" or a chosen option (no model call), or a typed answer graded by Claude
 //   finishRecall   counts → result → complete (strong) or reschedule (partial +2 days, weak +1)
 //
 // At most one unfinished set per revision: sets are created or taken over only inside a
@@ -33,9 +33,16 @@ import { openWeakSpotsOf, weakSpotsAfterAnswer } from '../learningDb/sessions.se
 
 type SetWithAttempts = RecallSet & { attempts: RecallAttempt[] };
 
-/** A response to a question-writing request (on demand or from a batch) → at most `max` questions (the subject's count). */
-export function questionsFromMessage(message: { stop_reason: string | null; content: ReadonlyArray<{ type: string; text?: unknown }> }, max: number = MAX_QUESTIONS): RecallQuestion[] {
-    return parseQuestionsOutput(responseText(message), max);
+/**
+ * A response to a question-writing request (on demand or from a batch) → at most `max` questions (the subject's count);
+ * with `choice` (the request asked for multiple choice) the questions with four good options keep them, shuffled.
+ */
+export function questionsFromMessage(
+    message: { stop_reason: string | null; content: ReadonlyArray<{ type: string; text?: unknown }> },
+    max: number = MAX_QUESTIONS,
+    choice = false
+): RecallQuestion[] {
+    return parseQuestionsOutput(responseText(message), max, { choice });
 }
 
 /**
@@ -104,7 +111,7 @@ async function writeReviewSet(userId: string, rev: RecallRevision, settings: Qui
     await recordAiUsage(userId, 'recall_questions', message);
     let questions: RecallQuestion[];
     try {
-        questions = questionsFromMessage(message, settings.count);
+        questions = questionsFromMessage(message, settings.count, settings.answers === 'choice');
     } catch (err) {
         throw outputFailure(err, 'questions');
     }
@@ -167,6 +174,8 @@ export interface RecallAnswerInput {
     questionId: string;
     answer?: string | undefined;
     selfMark?: 'knew' | 'didnt' | undefined;
+    /** QUIZ_TESTS_PLAN §4.3: the chosen option of a multiple-choice question (0 to 3). */
+    choice?: number | undefined;
 }
 
 interface AttemptData {
@@ -196,6 +205,8 @@ async function weakSpotTopicOf(userId: string, set: Pick<RecallSet, 'revisionId'
  * didnt → weak; the quote is the question's source passage). A typed answer is graded by Claude.
  * Re-answering a question replaces its attempt. 409 once the set is finished.
  * QUIZ_TESTS_PLAN Q5: a test or an exam takes no "Knew it" (400 NO_SELF_MARK); "Didn't know" is weak.
+ * Stage 5: a chosen option is graded by code, with no model call: strong when it is the right one, else weak; the
+ * attempt keeps the option's text. An answer to a multiple-choice question says which option was right (`correct`).
  */
 export async function answerRecall(userId: string, setId: string, input: RecallAnswerInput, now: Date = new Date()): Promise<RecallAttemptJson> {
     const set = await prisma.recallSet.findFirst({ where: { id: setId, userId } });
@@ -208,7 +219,20 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     if (!question) throw aiBadRequest(`There is no such question in this ${sitting}.`, 'UNKNOWN_QUESTION');
 
     let attempt: AttemptData;
-    if (input.selfMark) {
+    if (input.choice !== undefined) {
+        if (!question.options || question.correct === undefined) throw aiBadRequest('This question takes a typed answer.', 'NOT_MULTIPLE_CHOICE');
+        const chosen = question.options[input.choice];
+        if (chosen === undefined) throw aiBadRequest('There is no such option.', 'UNKNOWN_OPTION');
+        const right = input.choice === question.correct;
+        attempt = {
+            answer: chosen,
+            selfMark: null,
+            grade: right ? 'strong' : 'weak',
+            // What a reader of the history (and an agent) sees beside a missed question.
+            feedback: right ? '' : `You chose "${chosen}"; the answer is "${question.options[question.correct] ?? ''}".`,
+            quote: question.sourceQuote || null,
+        };
+    } else if (input.selfMark) {
         attempt = {
             answer: null,
             selfMark: input.selfMark,
@@ -248,7 +272,7 @@ export async function answerRecall(userId: string, setId: string, input: RecallA
     } catch (err) {
         console.error('[recall] weak spots after an answer:', err);
     }
-    return serializeRecallAttempt({ questionId: question.id, ...attempt });
+    return serializeRecallAttempt({ questionId: question.id, ...attempt }, question);
 }
 
 // ─── Finish ────────────────────────────────────────────────────────────

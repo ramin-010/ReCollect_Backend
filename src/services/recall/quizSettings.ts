@@ -2,7 +2,8 @@
 //
 // Subject.quizSettings stores only the values that differ from the defaults; null means every default. The effective
 // six values are the defaults with the stored ones on top. Every quiz of the subject follows them: the review quiz
-// (count, difficulty and kind of question; stage 1), and in later stages the test, the exam and a chat's own test.
+// (count, difficulty and kind of question; stage 1; typed or multiple choice, stage 5), the test, and in later stages
+// the exam; a chat's own test is told them.
 // With nothing set a review quiz is exactly what it was before the settings (3 to 5 questions, depth by review number,
 // typed answers).
 import { z } from 'zod';
@@ -104,12 +105,14 @@ export function reviewQuestionOptions(s: QuizSettings): QuestionOptions {
         ...(s.count !== QUIZ_DEFAULTS.count ? { count: s.count } : {}),
         ...(s.difficulty !== 'auto' ? { difficulty: s.difficulty } : {}),
         ...(s.focus !== 'mixed' ? { focus: s.focus } : {}),
+        ...(s.answers === 'choice' ? { answers: 'choice' as const } : {}),
     };
 }
 
 /**
  * §4.5, Q4: what a test's request says. Always the number and a difficulty (auto is medium for a test), the kind of
- * question when it isn't mixed, and that it is a test (its own first line in place of the review number).
+ * question when it isn't mixed, multiple choice when set, and that it is a test (its own first line in place of the
+ * review number).
  */
 export function testQuestionOptions(s: QuizSettings): QuestionOptions {
     return {
@@ -117,16 +120,17 @@ export function testQuestionOptions(s: QuizSettings): QuestionOptions {
         count: s.count,
         difficulty: s.difficulty === 'auto' ? 'medium' : s.difficulty,
         ...(s.focus !== 'mixed' ? { focus: s.focus } : {}),
+        ...(s.answers === 'choice' ? { answers: 'choice' as const } : {}),
     };
 }
 
 /**
  * §4.3, a set written before the settings changed: whether two snapshots write the same review quiz. Only what shapes
- * its questions counts (the number, the difficulty, the kind); the exam's count and the pass mark don't, so changing
- * them never pays for a new set. Stage 5 (multiple choice) adds the answers.
+ * its questions counts (the number, the difficulty, the kind, typed or multiple choice); the exam's count and the pass
+ * mark don't, so changing them never pays for a new set.
  */
 export function sameReviewQuiz(a: QuizSettings, b: QuizSettings): boolean {
-    return a.count === b.count && a.difficulty === b.difficulty && a.focus === b.focus;
+    return a.count === b.count && a.difficulty === b.difficulty && a.focus === b.focus && a.answers === b.answers;
 }
 
 const DIFFICULTY_WORDS: Record<QuizDifficulty, string> = { auto: 'auto difficulty (a test medium, an exam hard)', easy: 'easy', medium: 'medium', hard: 'hard' };

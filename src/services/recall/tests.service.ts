@@ -318,7 +318,7 @@ export async function startTest(userId: string, input: StartTestInput, now: Date
     await recordAiUsage(userId, 'recall_questions', message);
     let questions: RecallQuestion[];
     try {
-        questions = parseQuestionsOutput(responseText(message), settings.count);
+        questions = parseQuestionsOutput(responseText(message), settings.count, { choice: settings.answers === 'choice' });
     } catch (err) {
         throw questionsFailure(err);
     }
