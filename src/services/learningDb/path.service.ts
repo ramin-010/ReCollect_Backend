@@ -84,6 +84,13 @@ async function loadRows(db: DbClient, userId: string, subjectId: string): Promis
     return pathOrder(rows);
 }
 
+/** A topic's place on its subject's path (1-based) and the path's length; null when it is not on it (create_doc's answer). */
+export async function placeOnPath(userId: string, subjectId: string, topicId: string, db: DbClient = prisma): Promise<{ position: number; total: number } | null> {
+    const rows = await loadRows(db, userId, subjectId);
+    const at = rows.findIndex((r) => r.id === topicId);
+    return at < 0 ? null : { position: at + 1, total: rows.length };
+}
+
 function toJson(subject: { id: string; name: string }, rows: readonly Row[]): PathJson {
     const topics = rows.map(
         (r, i): PathTopicJson => ({

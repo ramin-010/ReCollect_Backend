@@ -83,7 +83,7 @@ const createSchema = z.object({
     parentId: zId.optional(),
 });
 
-/** POST /api/agent/docs {title, markdown, subjectId?, topicId?, revise?} → 201 { id, title, subject, topicId, nextRevision, topicStatus?, editId, canvases? } */
+/** POST /api/agent/docs {title, markdown, subjectId?, topicId?, revise?} → 201 { id, title, subject, topicId, nextRevision, topicStatus?, place?, editId, canvases? } */
 export const createDoc = handler(async (req, res) => {
     const input = parse(createSchema, req.body);
     ok(res, await createDocForAgent(agentActor(req), input), 201);

@@ -34,7 +34,7 @@ import { yjsStateToDocJson, pageIdsOfState } from '../docs/docContent';
 import { DOC_YJS_FRAGMENT } from '../docs/docSchema';
 import { docJsonToMarkdown, docJsonToYElements, docJsonToYjsState, markdownToBlocks, markdownToDocJson, nodePlainText } from '../docs/markdown/docMarkdown';
 import { createTopic } from '../learningDb/items.service';
-import { attachDocToTopic, detachDocFromTopic, type TopicBeforeAttach } from '../learningDb/path.service';
+import { attachDocToTopic, detachDocFromTopic, placeOnPath, type TopicBeforeAttach } from '../learningDb/path.service';
 import { plural, quoted, recordAgentEdit, type AgentActor } from './agentEditLog';
 import { hasBlocks, readBlocks } from '../docs/blocks/serverEditor';
 import { blocksToOldJson, pageIdsIn, type OldJsonOptions } from '../docs/blocks/toOldJson';
@@ -192,6 +192,8 @@ export interface CreatedDoc {
     canvases?: CanvasReport[];
     /** With topicId: the topic's status now ('in_progress', or 'done' with revise). */
     topicStatus?: string;
+    /** A subject without topicId made it a new topic (12-18, bug 13): its place on the path, so the answer can say so. */
+    place?: { position: number; total: number };
 }
 
 /** createDocFromMarkdown's result, with what Undo needs (never sent to a client). */
@@ -266,6 +268,7 @@ export async function createDocFromMarkdown(userId: string, input: CreateAgentDo
         let nextRevision: string | null = null;
         let filedUnder = subject;
         let topicStatus: string | undefined;
+        let place: { position: number; total: number } | null = null;
         if (input.topicId) {
             const result = await attachDocToTopic(userId, { topicId: input.topicId, docId: doc.id, title: doc.title, revise: input.revise === true, subjectId: subject?.id });
             attached = result.before;
@@ -277,6 +280,7 @@ export async function createDocFromMarkdown(userId: string, input: CreateAgentDo
             const created = await createTopic(userId, { docId: doc.id, subjectId: subject.id, startRevisions: input.revise === true });
             topicId = created.topic._id;
             nextRevision = created.chain.find((r) => r.status === 'pending')?.scheduledFor ?? null;
+            place = await placeOnPath(userId, subject.id, topicId);
         }
         const made: MadeDoc = {
             id: doc.id,
@@ -285,6 +289,7 @@ export async function createDocFromMarkdown(userId: string, input: CreateAgentDo
             topicId,
             nextRevision,
             ...(topicStatus ? { topicStatus } : {}),
+            ...(place ? { place } : {}),
             ...canvasesField(reports, canvasIds),
             ...(attached ? { attached } : {}),
         };

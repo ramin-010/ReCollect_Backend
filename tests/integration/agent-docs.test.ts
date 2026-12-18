@@ -82,11 +82,16 @@ describe('POST /api/agent/docs', () => {
         expect(byDoc.body.data.chain.map((r: { intervalDays: number }) => r.intervalDays)).toEqual([1, 3, 7, 21]);
         const edit = await prisma.agentEdit.findUniqueOrThrow({ where: { id: res.body.data.editId } });
         expect(edit.summary).toBe('Created "MVCC" in Databases and scheduled it for revision');
+        // 12-18 (bug 13): a subject alone makes a new topic, and the answer says where it sits on the path.
+        expect(res.body.data.place).toEqual({ position: 1, total: 1 });
 
-        // Filed without revise: a topic, no revisions.
+        // Filed without revise: a topic, no revisions; it goes after the planned topics, at the end of the path.
+        expect((await api(user).post(`/api/subjects/${subject.id}/path`, { titles: ['Joins', 'Isolation'] })).status).toBe(201);
         const filed = await agent.post('/api/agent/docs', { title: 'Indexes', markdown: '', subjectId: subject.id });
-        expect(filed.body.data).toMatchObject({ topicId: expect.any(String), nextRevision: null });
+        expect(filed.body.data).toMatchObject({ topicId: expect.any(String), nextRevision: null, place: { position: 4, total: 4 } });
         expect(await prisma.revision.count({ where: { topicId: filed.body.data.topicId } })).toBe(0);
+        const path = await api(user).get(`/api/subjects/${subject.id}/path`);
+        expect(path.body.data.topics.map((t: { title: string }) => t.title)).toEqual(['MVCC', 'Joins', 'Isolation', 'Indexes']);
     });
 
     it('400 for a missing title, revise without a subject; 404 for a subject that is not yours', async () => {
