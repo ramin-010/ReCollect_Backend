@@ -101,7 +101,7 @@ interface StartPrior {
 }
 
 /** POST /api/revisions/start {topicId | captureId} */
-export const logRevisionStart = agentEdit<{ existing: string[]; title: string; docId: string | null; prior: StartPrior | null }>('revision_schedule', {
+export const logRevisionStart = agentEdit<{ existing: string[]; title: string; docId: string | null; prior: StartPrior | null; status?: string | null }>('revision_schedule', {
     before: async (req, actor) => {
         const topicId = typeof req.body?.topicId === 'string' ? req.body.topicId : null;
         const captureId = typeof req.body?.captureId === 'string' ? req.body.captureId : null;
@@ -112,9 +112,9 @@ export const logRevisionStart = agentEdit<{ existing: string[]; title: string; d
         });
         const ids = existing.map((r) => r.id);
         if (topicId) {
-            const topic = await prisma.topic.findFirst({ where: { id: topicId, userId: actor.userId }, select: { title: true, docId: true, schedule: true, doc: { select: { title: true } } } });
+            const topic = await prisma.topic.findFirst({ where: { id: topicId, userId: actor.userId }, select: { title: true, docId: true, schedule: true, status: true, doc: { select: { title: true } } } });
             const prior = existing.length ? { cycles: existing[0]!.cycles, schedule: topic?.schedule ?? null } : null;
-            return { existing: ids, title: topic?.doc?.title ?? topic?.title ?? 'a topic', docId: topic?.docId ?? null, prior };
+            return { existing: ids, title: topic?.doc?.title ?? topic?.title ?? 'a topic', docId: topic?.docId ?? null, prior, status: topic?.status ?? null };
         }
         const capture = await prisma.capture.findFirst({ where: { id: captureId!, userId: actor.userId }, select: { title: true, content: true, schedule: true } });
         const prior = existing.length ? { cycles: existing[0]!.cycles, schedule: capture?.schedule ?? null } : null;
@@ -129,7 +129,7 @@ export const logRevisionStart = agentEdit<{ existing: string[]; title: string; d
             summary: `Scheduled ${quoted(before.title)} for revision`,
             entityId: topicId ?? captureId,
             docId: before.docId,
-            undoData: { createdTopic: false, topicId, captureId, revisionIds: created, joined: data.joined ?? [], prior: (before.prior ?? null) as unknown as Prisma.InputJsonValue },
+            undoData: { createdTopic: false, topicId, captureId, revisionIds: created, joined: data.joined ?? [], prior: (before.prior ?? null) as unknown as Prisma.InputJsonValue, topicStatus: before.status ?? null },
         };
     },
 });

@@ -15,6 +15,7 @@ import {
   listAccessibleDocs,
   updateDocMeta,
 } from '../services/docs/docs.service';
+import { docExcerpts } from '../services/docs/docSearch.service';
 
 /** A route parameter (Express always sets the ones in the path; this only satisfies the types). */
 function routeParam(req: Request, name: string): string {
@@ -51,10 +52,15 @@ export const getAllDocs = async (req: Request, res: Response, next: NextFunction
   try {
     const user = requireUser(req);
     const docs = await listAccessibleDocs(user.id);
+    // The library's rows say what a doc is about; without its words the list still answers.
+    const excerpts = await docExcerpts(user.id, docs.filter(({ doc }) => !doc.trashedAt).map(({ doc }) => doc.id)).catch((err) => {
+      console.error('[docs] could not read the first words:', err);
+      return new Map<string, string>();
+    });
 
     res.status(200).json({
       success: true,
-      data: docs.map(({ doc, role }) => serializeDocListItem(doc, role)),
+      data: docs.map(({ doc, role }) => ({ ...serializeDocListItem(doc, role), excerpt: excerpts.get(doc.id) ?? '' })),
     });
   } catch (err) {
     next(err);

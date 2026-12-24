@@ -118,6 +118,35 @@ export function startSearchTextPass(): void {
         .catch((err) => console.error('[search] could not write the words of docs:', err));
 }
 
+// ─── The library's first words ─────────────────────────────────────────
+
+const EXCERPT_CHARS = 180;
+/** A line this short is a heading or a label, not what the doc says. */
+const EXCERPT_LINE_MIN = 28;
+/** A line of a diagram's source or of code, not words to read. */
+const EXCERPT_CODE = /--+>|->>|^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram)\b|[{};]$/;
+
+/** What a doc says, from the start of its words: its first real sentences, without its headings (all of it when short). */
+export function excerptOf(text: string, title = ''): string {
+    const lines = text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter((l) => l && l !== title.trim());
+    const words = lines.filter((l) => !EXCERPT_CODE.test(l));
+    const said = words.filter((l) => l.length >= EXCERPT_LINE_MIN);
+    // A long heading reads as a sentence cut short: whole sentences first, when there are some.
+    const sentences = said.filter((l) => /[.!?:)…”"]$/.test(l));
+    return (sentences.length > 0 ? sentences : said.length > 0 ? said : words).join(' ').slice(0, EXCERPT_CHARS).trim();
+}
+
+/** The first words of each of these docs, for the library's rows (GET /api/docs); a doc without words is left out. */
+export async function docExcerpts(userId: string, ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    // A doc edited since the last search has no words yet.
+    await refreshSearchText({ userId });
+    const rows = await prisma.$queryRaw<Array<{ id: string; title: string; text: string }>>`
+        SELECT d."id", d."title", left(d."searchText", 900) AS "text" FROM "Doc" d
+        WHERE d."id" = ANY(${ids}::text[]) AND COALESCE(d."searchText", '') <> ''`;
+    return new Map(rows.map((r) => [r.id, excerptOf(r.text, r.title)]));
+}
+
 // ─── Search ────────────────────────────────────────────────────────────
 
 export interface DocSearchHit {

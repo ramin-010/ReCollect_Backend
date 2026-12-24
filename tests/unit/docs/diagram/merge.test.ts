@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { absoluteBoxes, readBoard, writeBoard, writeBoardDiff, type Board, type NodeRecord, type Rect } from '../../../../src/services/docs/canvas';
 import { applyBoardEdits, editedDiagramText, renumberAddError } from '../../../../src/services/docs/diagram/edit';
 import { layoutDiagram } from '../../../../src/services/docs/diagram/layout';
-import { mergeBoards } from '../../../../src/services/docs/diagram/merge';
+import { mergeBoards, wayBetween } from '../../../../src/services/docs/diagram/merge';
 import { parseDiagram } from '../../../../src/services/docs/diagram/parse';
 import { printDiagram } from '../../../../src/services/docs/diagram/print';
 import ErrorResponse from '../../../../src/utils/errorResponse';
@@ -96,7 +96,11 @@ describe('mergeBoards', () => {
         expect(apiDb.route).toBeUndefined(); // db moved: the browser dropped it, and nothing brings it back
         const apiCache = board.edges.find((e) => e.to === 'cache')!;
         expect(apiCache).toMatchObject({ path: 'elbow' });
-        expect(apiCache.route).toBeUndefined(); // one end new, one kept: no route
+        // One end new, one kept: a way between the two that touches no other box (12-24; the app's own elbow ran behind one).
+        const cache = absoluteBoxes(board.nodes).get('cache')!;
+        const way = apiCache.route!.points;
+        const last = way[way.length - 1]!;
+        expect(last[0] === cache.x || last[1] === cache.y || last[0] === cache.x + cache.w || last[1] === cache.y + cache.h).toBe(true);
         // New arrows never take an id the old board used.
         expect(new Set(board.edges.map((e) => e.id)).size).toBe(board.edges.length);
     });
@@ -230,5 +234,22 @@ describe('writeBoardDiff', () => {
         expect(ydoc.getMap<Record<string, unknown>>(`canvas:${id}:nodes`).get('b')!['future']).toBe(1);
         expect(readBoard(ydoc, id).edges).toEqual([]);
         ydoc.destroy();
+    });
+});
+
+describe('wayBetween', () => {
+    const box = (x: number, y: number) => ({ x, y, w: 100, h: 60 });
+    it('is straight between boxes that face each other', () => {
+        expect(wayBetween(box(0, 0), box(200, 0), [])).toEqual([[100, 30], [200, 30]]);
+    });
+    it('goes round the box between: down, then across', () => {
+        // resolver, authoritative beside it, the new box under authoritative
+        const points = wayBetween(box(0, 0), box(110, 80), [box(110, 0)])!;
+        expect(points[0]).toEqual([50, 60]);
+        expect(points[points.length - 1]).toEqual([110, 110]);
+        expect(points).toHaveLength(3);
+    });
+    it('is null when every way is taken, so the app draws its own', () => {
+        expect(wayBetween(box(0, 0), box(300, 0), [box(150, 0)])).toBeNull();
     });
 });

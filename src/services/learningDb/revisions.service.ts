@@ -416,6 +416,8 @@ export async function startItemRevisions(
             }
             used = rule ?? (await defaultRule(tx, userId));
             await createRevisionChain(tx, userId, target, ctx.today, used);
+            // Revising starts once it is learned: the lesson is ticked on its path (12-24).
+            if ('topicId' in target) await tx.topic.updateMany({ where: { id: target.topicId, userId, status: { in: ['planned', 'in_progress'] } }, data: { status: 'done', doneAt: now } });
             if (opts.pages === 'join' && 'topicId' in target) {
                 const docId = (await tx.topic.findUnique({ where: { id: target.topicId }, select: { docId: true } }))?.docId;
                 if (docId) joined = await joinPages(tx, userId, docId);

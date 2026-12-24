@@ -275,6 +275,13 @@ export function mergeBoards(old: Board, next: Board, direction: DiagramDirection
         const a = delta.get(e.from);
         const b = delta.get(e.to);
         if (!kept.has(e.from) && !kept.has(e.to) && a && b && a[0] === b[0] && a[1] === b[1] && e.route) record.route = shiftRoute(e.route, a);
+        // A new arrow between an old box and one placed beside it: a way round the others (12-24: the app's own elbow
+        // ran behind the box between them).
+        else if (!before) {
+            const around = next.nodes.filter((n) => n.id !== e.from && n.id !== e.to && !isZone(n)).map((n) => final.get(n.id)!);
+            const points = isZone(nextById.get(e.from)) || isZone(nextById.get(e.to)) ? null : wayBetween(final.get(e.from)!, final.get(e.to)!, around);
+            if (points) record.route = e.label ? { points, label: midOf(points) } : { points };
+        }
         return record;
     });
 
@@ -284,4 +291,43 @@ export function mergeBoards(old: Board, next: Board, direction: DiagramDirection
 function shiftRoute(route: EdgeRoute, d: Point): EdgeRoute {
     const points = route.points.map(([x, y]): [number, number] => [Math.round(x + d[0]), Math.round(y + d[1])]);
     return route.label ? { points, label: [Math.round(route.label[0] + d[0]), Math.round(route.label[1] + d[1])] } : { points };
+}
+
+/** The middle of a route's longest stretch: where a label has the most room. */
+function midOf(points: ReadonlyArray<[number, number]>): [number, number] {
+    let best: Segment | null = null;
+    const long = (g: Segment) => Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]);
+    for (const g of segmentsOf(points as Point[])) if (!best || long(g) > long(best)) best = g;
+    return best ? [Math.round((best.a[0] + best.b[0]) / 2), Math.round((best.a[1] + best.b[1]) / 2)] : points[0]!;
+}
+
+/**
+ * A route of at most two corners between two boxes that touches no other box: straight where they face each other,
+ * else one corner, else two through the middle of the gap; the shortest one that is free. Null when none is.
+ */
+export function wayBetween(from: Rect, to: Rect, others: readonly Rect[]): Array<[number, number]> | null {
+    const [ax, ay] = centre(from);
+    const [bx, by] = centre(to);
+    const right = to.x >= from.x + from.w;
+    const left = to.x + to.w <= from.x;
+    const below = to.y >= from.y + from.h;
+    const above = to.y + to.h <= from.y;
+    const outX = right ? from.x + from.w : from.x;
+    const inX = right ? to.x : to.x + to.w;
+    const outY = below ? from.y + from.h : from.y;
+    const inY = below ? to.y : to.y + to.h;
+    const ways: Point[][] = [];
+    if (right || left) {
+        const mid = (outX + inX) / 2;
+        ways.push(Math.abs(ay - by) < 1 ? [[outX, ay], [inX, by]] : [[outX, ay], [mid, ay], [mid, by], [inX, by]]);
+    }
+    if (below || above) {
+        const mid = (outY + inY) / 2;
+        ways.push(Math.abs(ax - bx) < 1 ? [[ax, outY], [bx, inY]] : [[ax, outY], [ax, mid], [bx, mid], [bx, inY]]);
+    }
+    if ((right || left) && (below || above)) ways.push([[ax, outY], [ax, by], [inX, by]], [[outX, ay], [bx, ay], [bx, inY]]);
+    const free = ways.filter((w) => segmentsOf(w).every((g) => !others.some((o) => segmentHitsRect(g, grow(o, 4))) && Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]) >= 8));
+    const length = (w: Point[]) => segmentsOf(w).reduce((n, g) => n + Math.abs(g.b[0] - g.a[0]) + Math.abs(g.b[1] - g.a[1]), 0) + w.length * 4;
+    const best = free.sort((a, b) => length(a) - length(b))[0];
+    return best ? best.map(([x, y]): [number, number] => [Math.round(x), Math.round(y)]) : null;
 }

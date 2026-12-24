@@ -514,6 +514,9 @@ async function unscheduleRevisions(userId: string, data: UndoData): Promise<void
         const prior = data['prior'] && typeof data['prior'] === 'object' ? (data['prior'] as UndoData) : null;
         await prisma.$transaction(async (tx) => {
             await tx.revision.deleteMany({ where: { id: { in: revisionIds }, userId, status: 'pending' } });
+            // The start ticked the lesson on its path (12-24): it is where it was again.
+            const was = data['topicStatus'];
+            if (topicId && (was === 'planned' || was === 'in_progress')) await tx.topic.updateMany({ where: { id: topicId, userId, status: 'done' }, data: { status: was, doneAt: null } });
             // REVISION_SCHEDULE_PLAN §11 (B5): a start again rewrote the done reviews' total and the item's rule: both back.
             if (prior && (topicId || captureId)) {
                 const cycles = prior['cycles'] === null ? null : typeof prior['cycles'] === 'number' ? prior['cycles'] : 4;

@@ -231,11 +231,23 @@ export async function createTopic(userId: string, input: CreateTopicInput, now: 
     try {
         topicId = await prisma.$transaction(async (tx) => {
             const ctx = await loadLearningContext(userId, now, tx);
+            // As attachDocToTopic: a lesson whose revisions start was learned; one only filed is being worked on (12-24: an
+            // empty new doc counted as learned).
+            const learned = input.startRevisions !== false;
             const topic = await tx.topic.create({
-                data: { userId, subjectId: input.subjectId, docId: input.docId, title: doc.title, tags: normalizeTags(input.tags ?? []) },
+                data: {
+                    userId,
+                    subjectId: input.subjectId,
+                    docId: input.docId,
+                    title: doc.title,
+                    tags: normalizeTags(input.tags ?? []),
+                    status: learned ? 'done' : 'in_progress',
+                    startedAt: now,
+                    doneAt: learned ? now : null,
+                },
                 select: { id: true },
             });
-            if (input.startRevisions !== false) {
+            if (learned) {
                 await createRevisionChain(tx, userId, { topicId: topic.id }, ctx.today, scheduleFrom(input.schedule, ctx.today));
                 if (input.pages === 'join') joined = await joinPages(tx, userId, input.docId);
             }
@@ -298,11 +310,13 @@ export async function deleteTopic(userId: string, topicId: string): Promise<{ de
 export async function ensureTopicDoc(userId: string, topicId: string): Promise<{ docId: string }> {
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Topic" WHERE "id" = ${topicId} FOR UPDATE`;
-        const topic = await tx.topic.findFirst({ where: { id: topicId, userId }, select: { id: true, docId: true, title: true } });
+        const topic = await tx.topic.findFirst({ where: { id: topicId, userId }, select: { id: true, docId: true, title: true, status: true } });
         if (!topic) throw notFound();
         if (topic.docId) return { docId: topic.docId };
         const doc = await tx.doc.create({ data: { userId, title: topic.title.trim() || 'Untitled', cloudImages: [] }, select: { id: true } });
-        await tx.topic.update({ where: { id: topic.id }, data: { docId: doc.id }, select: { id: true } });
+        // A planned lesson whose note is opened is started (12-24).
+        const starts = topic.status === 'planned' ? ({ status: 'in_progress', startedAt: new Date() } as const) : {};
+        await tx.topic.update({ where: { id: topic.id }, data: { docId: doc.id, ...starts }, select: { id: true } });
         return { docId: doc.id };
     });
 }

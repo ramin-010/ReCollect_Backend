@@ -6,6 +6,7 @@ import { searchLibraryDocs } from '../controllers/docSearch.controller';
 import { emptyTrashHandler, restoreDocHandler, trashDocHandler } from '../controllers/docTrash.controller';
 import { addPerson, answerRequest, changePerson, listPeople, publishDoc, removePerson } from '../controllers/docSharing.controller';
 import { getCard } from '../controllers/agentNotes.controller';
+import { getDocPreviews, getDrawingPicture } from '../controllers/docPreviews.controller';
 
 const router = express.Router();
 // Access tokens: GETs need `read`, writes `docs:write` (a cookie session has every scope). Which doc
@@ -19,10 +20,14 @@ router.get('/search', auth, searchLibraryDocs);
 router.post('/trash/empty', auth, emptyTrashHandler);
 router.post('/:id/trash', auth, trashDocHandler);
 router.post('/:id/restore', auth, restoreDocHandler);
+// Every doc's first screen in miniature (cookie only), before '/:id'.
+router.get('/previews', auth, getDocPreviews);
 router.get('/', auth, getAllDocs as RequestHandler);
 router.post('/', auth, createDoc as RequestHandler);
 // DOC_PAGES_PLAN §3.3: the tree a doc is in (cookie only), before '/:id'.
 router.get('/:id/tree', auth, getDocTree as RequestHandler);
+// A drawing's stored picture, for a doc's miniature (cookie only).
+router.get('/:id/drawing/:canvasId', auth, getDrawingPicture);
 router.get('/:id', auth, getDoc as RequestHandler);
 // STUDY_FLOW_PLAN §4.4: the doc's revision card, drawn read-only at a review (cookie only: tokens read the doc itself).
 router.get('/:id/card', auth, getCard);
