@@ -57,7 +57,7 @@ describe('the ambient phone (6.6)', () => {
         // The styles (11-16): the list for the app's picker, the sky first; a styled picture differs; an unknown style is the sky.
         const styles = (await bearer('/api/ambient/styles')).body.data as Array<{ id: string; colors: Array<{ id: string }> }>;
         expect(styles[0]!.id).toBe('sky');
-        expect(styles.map((s) => s.id)).toEqual(['sky', 'glow', 'peaks', 'orb', 'dots', 'flow', 'aurora', 'mono']);
+        expect(styles.map((s) => s.id)).toEqual(['sky', 'gateway', 'planet', 'glow', 'peaks', 'orb', 'dots', 'flow', 'aurora', 'mono']);
         const bold = await bearer('/api/ambient/wallpaper.png?w=540&h=1170&titles=0&screen=lock&style=peaks&color=dusk');
         expect([bold.status, bold.headers['content-type']]).toEqual([200, 'image/png']);
         expect(Buffer.compare(bold.body as Buffer, lock.body as Buffer)).not.toBe(0);

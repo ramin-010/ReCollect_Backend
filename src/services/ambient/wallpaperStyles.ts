@@ -5,6 +5,9 @@
 // band in every style. Pure SVG strings, drawn by resvg with Inter; seeded by the date, so each day's
 // picture differs a little and the same day always looks the same.
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 export type StyleTheme = 'light' | 'dark';
 export type StyleScreen = 'lock' | 'home';
 type Kind = 'review' | 'focus' | 'task';
@@ -387,12 +390,48 @@ function flow(c: Ctx, color: StyleColor): StyleLook {
     return { defs, art, overlay: [], ink: inkOn('#000000'), glow: null, glowAlpha: 0, ring: { lit: f.mid, dim: 'rgba(255,255,255,0.18)', stroke: 0.012 }, lineWeight: 500 };
 }
 
+// ── Pictures: one glowing thing low on the dark, the words above it ──
+// (the owner, 12-29, his two of some forty tried). Made for this app with Codex's image tool from our own brief: no
+// stock, nobody's wallpaper. Everything that matters stands under the words' card (below 75 % of the height).
+
+const PICTURES: Array<StyleInfo & { ring: string }> = [
+    { id: 'gateway', name: 'Gateway', blurb: 'A ring of light with another sky inside it', colors: [{ id: 'teal', name: 'Teal', swatch: '#2ED9C3' }], ring: '#8FF3E4' },
+    { id: 'planet', name: 'Planet', blurb: 'A ringed planet and its small moon', colors: [{ id: 'amber', name: 'Amber', swatch: '#F0705A' }], ring: '#FFB38A' },
+];
+
+const PICTURE_DIR = path.resolve(__dirname, '..', '..', '..', 'assets', 'wallpapers');
+/** Read once each, carried in the drawing as a data address (it opens no files of its own). */
+const PICTURE_DATA = new Map<string, string>();
+function pictureData(id: string): string {
+    let data = PICTURE_DATA.get(id);
+    if (!data) {
+        data = `data:image/jpeg;base64,${fs.readFileSync(path.join(PICTURE_DIR, `${id}.jpg`)).toString('base64')}`;
+        PICTURE_DATA.set(id, data);
+    }
+    return data;
+}
+
+function picture(id: string, ring: string): (c: Ctx) => StyleLook {
+    return ({ W, H }) => ({
+        defs: [],
+        // Filled from the bottom, where the picture is: another screen's shape loses only some of the dark above.
+        art: [`<rect width="${W}" height="${H}" fill="#030306"/>`, `<image x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="xMidYMax slice" href="${pictureData(id)}"/>`],
+        overlay: [],
+        ink: inkOn('#000000'),
+        glow: null,
+        glowAlpha: 0,
+        ring: { lit: ring, dim: 'rgba(255,255,255,0.2)', stroke: 0.013 },
+        lineWeight: 600,
+    });
+}
+
 // ── The list ──────────────────────────────────────────────────────────────────────────────────
 
 const strip = (cs: StyleColor[]): StyleColor[] => cs.map(({ id, name, swatch }) => ({ id, name, swatch }));
 
 /** Every style but the sky (its own code in wallpaperArt.ts), with its colours. All dark (the owner, 11-16). */
 const DRAW: Record<string, { info: StyleInfo; draw: (c: Ctx, color: StyleColor) => StyleLook }> = {
+    ...Object.fromEntries(PICTURES.map(({ ring, ...info }) => [info.id, { info, draw: picture(info.id, ring) }])),
     glow: { info: { id: 'glow', name: 'Glow', blurb: 'One warm light rising out of the dark, with film grain', colors: strip(GLOW) }, draw: glow },
     peaks: { info: { id: 'peaks', name: 'Peaks', blurb: 'A night landscape, ridge behind ridge, under a crescent', colors: strip(PEAKS) }, draw: peaks },
     orb: { info: { id: 'orb', name: 'Orb', blurb: 'A glass sphere glowing in a corner of the dark', colors: strip(ORB) }, draw: orb },

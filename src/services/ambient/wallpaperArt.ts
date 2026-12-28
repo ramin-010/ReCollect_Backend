@@ -1065,7 +1065,8 @@ function frosted(defs: string[], art: string[], x: number, y: number, w: number,
     const blur = W * 0.035;
     const pad = blur * 3;
     defs.push(`<clipPath id="${id}c"><rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" rx="${r1(r)}"/></clipPath>`);
-    defs.push(`<filter id="${id}f" filterUnits="userSpaceOnUse" x="${r1(x - pad)}" y="${r1(y - pad)}" width="${r1(w + 2 * pad)}" height="${r1(h + 2 * pad)}"><feGaussianBlur stdDeviation="${r1(blur)}"/></filter>`);
+    // In sRGB: in the default linear light, 8 bits have too few dark steps and a dark picture blurs into patches of colour (12-28).
+    defs.push(`<filter id="${id}f" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="${r1(x - pad)}" y="${r1(y - pad)}" width="${r1(w + 2 * pad)}" height="${r1(h + 2 * pad)}"><feGaussianBlur stdDeviation="${r1(blur)}"/></filter>`);
     defs.push(`<linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${g.sheen}"/><stop offset="0.5" stop-color="${g.sheen}" stop-opacity="0"/></linearGradient>`);
     return [
         `<g clip-path="url(#${id}c)"><g filter="url(#${id}f)">${art.join('')}</g></g>`,
