@@ -1,6 +1,6 @@
 // The manager's conversations in the app (MANAGER_AND_DOCS_PLAN 3.4): cookie only (the manager is
 // his, inside the app; not on the token list). A message streams the manager's turn back.
-import { hearChat, openingAsk } from '../services/buddy/chatEar';
+import { hearChat, openingAsk, openingLine } from '../services/buddy/chatEar';
 import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import { requireUser } from '../middlwares/auth';
@@ -31,6 +31,8 @@ const messageSchema = z.object({
     text: z.string().trim().min(1, 'Say something').max(4000),
     /** Stage 3: the buddy's question this new chat opened with (Home → Reply). */
     askId: z.string().trim().min(1).max(40).optional(),
+    /** The phone app's Home → Reply on the buddy's line (PHONE_APP_RN_PLAN P10): the step it is from and the line's name there. A new chat opens with that line. */
+    line: z.object({ dayId: z.string().trim().min(1).max(40), key: z.string().trim().min(1).max(20) }).optional(),
     /** Stage 11 (§9.6 item 2): the person's first chat, which opened with the buddy's first words. */
     first: z.literal(true).optional(),
     /** Asked from inside this doc (DOCS_EDITOR_V2_PLAN phase 5): owners and editors only. */
@@ -75,7 +77,7 @@ export function withToolsDone(m: { role: 'user' | 'assistant'; text: string; too
 }
 
 /**
- * POST /api/assistant/messages { threadId?, text, docId?, focus?, readOnly? }: his message, then the manager's
+ * POST /api/assistant/messages { threadId?, text, docId?, focus?, readOnly?, askId?, line? }: his message, then the manager's
  * turn as a stream (text/event-stream): `thread` { _id, title, docId }, `delta` { text, round } as
  * the model's words arrive (a new round starts its words again), a `tool` per tool call as it
  * finishes ({ name, level, input, result, ok, editId }), then `done` { message, stopped, rounds },
@@ -94,7 +96,7 @@ export const sendMessageHandler: RequestHandler = async (req, res, next) => {
     };
     try {
         const user = requireUser(req);
-        const { threadId, text, docId, focus, askId, first, readOnly } = parse(messageSchema, req.body);
+        const { threadId, text, docId, focus, askId, line, first, readOnly } = parse(messageSchema, req.body);
         // The doc he is in, read now (a refusal answers before the stream starts).
         const inDoc = docId ? await docAskContext(user.id, docId, { blockIds: focus?.blockIds ?? [], text: focus?.text }) : null;
         // Stage 11: the first chat keeps the buddy's opening words as its first message, so the model and the buddy's ear
@@ -103,6 +105,10 @@ export const sendMessageHandler: RequestHandler = async (req, res, next) => {
         const thread = threadId ? await getThread(user.id, threadId) : { ...(await createThread(user.id, text, docId ?? null)), messages: [] };
         if ((thread.docId ?? null) !== (docId ?? null)) throw new ErrorResponse(400, thread.docId ? 'This conversation belongs to a doc: ask from inside it' : 'This conversation is not about a doc');
         if (firstWords) thread.messages.push(await addMessage(user.id, thread._id, { role: 'assistant', text: firstWords }));
+        // The phone's reply to the buddy's line (P10): a new chat keeps that line as its first message, so the model and the
+        // buddy's ear (which reads the last thing said before his words) both know what he is answering. Read on the server.
+        const lineWords = line && !threadId && !docId ? await openingLine(user.id, line) : null;
+        if (lineWords) thread.messages.push(await addMessage(user.id, thread._id, { role: 'assistant', text: lineWords.text }));
         const history = thread.messages.map((m) => ({ role: m.role, text: withToolsDone(m) }));
         const mine = await addMessage(user.id, thread._id, { role: 'user', text });
         // Stage 3: a reply in the chat that opened with one of the buddy's questions closes it for the day.

@@ -6,7 +6,22 @@
 import { prisma } from '../../db/prisma';
 import { queueOwnWords } from './capture.service';
 import { markReplied } from './asks';
+import { lineKey } from './lineTimes';
+import { unlabel } from './words';
 import type { AssistantMessageJson } from '../assistant/threads.service';
+
+/**
+ * The buddy's line a new chat answers (the phone app's Home → Reply; PHONE_APP_RN_PLAN P10): the words are read
+ * here, never taken from the app. The day's step must be theirs and hold a real line of that name (its start for a
+ * timed line, else its part of the day: the same name a thumb uses); otherwise null and the chat opens plain.
+ */
+export async function openingLine(userId: string, ref: { dayId: string; key: string }): Promise<{ text: string } | null> {
+    const row = await prisma.buddyDay.findFirst({ where: { id: ref.dayId, userId }, select: { lines: true } });
+    if (!row) return null;
+    const lines = (Array.isArray(row.lines) ? row.lines : []) as unknown as Array<{ slot?: string; from?: string; text?: string; fallback?: boolean }>;
+    const line = lines.find((l) => lineKey(l) === ref.key && !!l.text && !l.fallback);
+    return line?.text ? { text: unlabel(line.text) } : null;
+}
 
 /** The question a new chat opened with: his own, still waiting; it is kept on the chat and closed for the day. */
 export async function openingAsk(userId: string, chatId: string, askId: string, now: Date = new Date()): Promise<{ id: string; text: string } | null> {
