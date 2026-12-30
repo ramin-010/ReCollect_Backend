@@ -7,6 +7,7 @@ import { prisma } from '../../src/db/prisma';
 import { verifyPassword } from '../../src/services/auth/password';
 import { createPlaceholderUser } from '../../src/services/users/users.service';
 import { authCookie, cookiesFrom, createTestUser, TEST_PASSWORD } from '../helpers/auth';
+import { createTestToken } from '../helpers/agent';
 import { lastOtpSentTo, mailsTo, setMailFailure } from '../helpers/mail';
 
 const USER_KEYS = [
@@ -161,6 +162,68 @@ describe('GET /api/get-me (auth middleware)', () => {
         const res = await request(app).get('/api/get-me').set('Cookie', [`token=${expired}`]);
         expect(res.status).toBe(401);
         expect(res.body).toEqual({ message: 'Not authorized, token expired' });
+    });
+});
+
+describe('a session in use stays signed in (GET /api/get-me)', () => {
+    const DAY = 24 * 60 * 60;
+    const now = () => Math.floor(Date.now() / 1000);
+    type Claims = { id: string; iat: number; exp: number; since?: number; pw?: string };
+    const read = (token: string) => jwt.verify(token, process.env.JWT_SECRET!) as Claims;
+
+    /** Signs in, then makes that session's token `days` old (its sign-in `since` days ago). */
+    async function sessionAged(days: number, since = days) {
+        const user = await createTestUser();
+        const login = await request(app).post('/api/login').send({ email: user.email, password: TEST_PASSWORD });
+        const claims = read(cookiesFrom(setCookieHeader(login)).token!);
+        const token = jwt.sign({ ...claims, iat: now() - days * DAY, exp: now() + (30 - days) * DAY, since: now() - since * DAY }, process.env.JWT_SECRET!);
+        return { user, token, pw: claims.pw };
+    }
+    const open = (token: string) => request(app).get('/api/get-me').set('Cookie', [`token=${token}`]);
+
+    it('puts a fresh token in both cookies when the session is over a day old, and keeps the day of the sign-in', async () => {
+        const { user, token, pw } = await sessionAged(20);
+        const res = await open(token);
+        expect(res.status).toBe(200);
+        const cookies = cookiesFrom(setCookieHeader(res));
+        expect(cookies.auth_hint).toBe('1');
+        expect(setCookieHeader(res).find((c) => c.startsWith('token='))).toMatch(/HttpOnly/);
+        const fresh = read(cookies.token!);
+        expect(fresh).toMatchObject({ id: user.id, pw });
+        expect(now() - fresh.since!).toBeGreaterThanOrEqual(20 * DAY);
+        // A whole life ahead again (JWT_EXPIRE: 30 days, a day in the tests), counted from now.
+        const signedIn = read(authCookie(user)[0]!.replace('token=', ''));
+        expect(now() - fresh.iat).toBeLessThan(60);
+        expect(fresh.exp - fresh.iat).toBe(signedIn.exp - signedIn.iat);
+        expect((await open(cookies.token!)).body.data.user._id).toBe(user.id);
+    });
+
+    it('leaves a session of today, one from before this rule, and one a year old as they are', async () => {
+        const today = await sessionAged(0.5);
+        const year = await sessionAged(2, 366);
+        const user = await createTestUser();
+        const before = jwt.sign({ id: user.id, iat: now() - 20 * DAY, exp: now() + 10 * DAY }, process.env.JWT_SECRET!);
+        for (const token of [today.token, year.token, before]) {
+            const res = await open(token);
+            expect(res.status).toBe(200);
+            expect(setCookieHeader(res)).toEqual([]);
+        }
+    });
+
+    it('never renews a session opened with a password that has been changed since', async () => {
+        const { user, token } = await sessionAged(3);
+        const other = await createTestUser({ password: 'another-password' });
+        const { password } = await prisma.user.findUniqueOrThrow({ where: { id: other.id }, select: { password: true } });
+        await prisma.user.update({ where: { id: user.id }, data: { password } });
+        const res = await open(token);
+        expect(res.status).toBe(200);
+        expect(setCookieHeader(res)).toEqual([]);
+    });
+
+    it('gives an agent’s access token no cookie', async () => {
+        const { token } = await createTestToken(await createTestUser());
+        const res = await request(app).get('/api/get-me').set('Authorization', `Bearer ${token}`);
+        expect(setCookieHeader(res)).toEqual([]);
     });
 });
 

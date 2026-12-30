@@ -4,7 +4,7 @@ import { Request, Response, NextFunction } from "express";
 import { z } from 'zod'
 import ErrorResponse from "../utils/errorResponse";
 import { serializeUser } from '../db/serializers';
-import { sendTokenResponse, clearAuthCookies } from '../services/auth/token';
+import { sendTokenResponse, clearAuthCookies, renewSession } from '../services/auth/token';
 import { verifyGoogleIdentity } from '../services/auth/google.service';
 import {
     completeEmailSignup,
@@ -38,7 +38,7 @@ export const Signup = async (req: Request, res: Response, next: NextFunction): P
         }
 
         const user = await signupWithPassword(result.data);
-        sendTokenResponse(user, 200, res)
+        await sendTokenResponse(user, 200, res)
     } catch (err: any) {
         next(err);
     }
@@ -61,7 +61,7 @@ export const login = async (req: Request, res: Response, next: NextFunction): Pr
         }
 
         const user = await loginWithPassword(result.data);
-        sendTokenResponse(user, 200, res);
+        await sendTokenResponse(user, 200, res);
     } catch (err: any) {
         next(err)
     }
@@ -72,6 +72,9 @@ export const Getme = async (req: Request, res: Response, next: NextFunction): Pr
         if (!req.user) {
             throw new ErrorResponse(401, "Not authorized, no token found");
         }
+
+        // A session in use stays signed in. Never a reason to refuse the page: the session it has is still good.
+        await renewSession(req, res).catch((err) => console.error('[auth] the session was not renewed:', err));
 
         res.status(200).json({
             success: true,
@@ -168,7 +171,7 @@ export const verifySignup = async (req: Request, res: Response, next: NextFuncti
             });
         }
 
-        sendTokenResponse(outcome.user, 201, res);
+        await sendTokenResponse(outcome.user, 201, res);
 
     } catch (err: any) {
         next(err);
@@ -255,7 +258,7 @@ export const googleLogin = async (req: Request, res: Response, next: NextFunctio
         const { credential, accessToken } = req.body ?? {};
         const identity = await verifyGoogleIdentity({ credential, accessToken });
         const user = await loginWithGoogle(identity);
-        sendTokenResponse(user, 200, res);
+        await sendTokenResponse(user, 200, res);
     } catch (err: any) {
         next(err);
     }
